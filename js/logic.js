@@ -1,0 +1,185 @@
+// Zuivere rekenlogica: geen DOM, geen netwerk, dus apart te testen (zie tests/).
+export const KEYS = ['kcal', 'p', 'c', 'f'];
+export const MEALS = [
+  { id: 'ontbijt', name: 'Ontbijt' },
+  { id: 'lunch', name: 'Lunch' },
+  { id: 'avondeten', name: 'Avondeten' },
+  { id: 'snacks', name: 'Snacks' },
+];
+const MEAL_IDS = MEALS.map((m) => m.id);
+
+/** Leest "12,5", "12.5" of een getal. Geeft null bij leeg, ongeldig of negatief. */
+export function parseNum(value) {
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null;
+  if (typeof value !== 'string') return null;
+  let s = value.trim().replace(/\s/g, '');
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  return /^(\d+\.?\d*|\.\d+)$/.test(s) ? Number(s) : null;
+}
+
+export function macrosFor(per100, amount) {
+  return Object.fromEntries(KEYS.map((k) => [k, ((per100[k] || 0) * amount) / 100]));
+}
+
+export function sumMacros(entries) {
+  const total = { kcal: 0, p: 0, c: 0, f: 0 };
+  for (const e of entries) {
+    const m = macrosFor(e.per100, e.amount);
+    for (const k of KEYS) total[k] += m[k];
+  }
+  return total;
+}
+
+export function isComplete(per100) {
+  return KEYS.every((k) => typeof per100?.[k] === 'number');
+}
+
+/** Controlecijfer voor EAN-8 en EAN-13 (UPC-A wordt EAN-13). Geeft null als de code niet klopt. */
+export function normalizeCode(raw) {
+  let s = String(raw ?? '').replace(/[\s-]/g, '');
+  if (!/^\d+$/.test(s)) return null;
+  if (s.length === 12) s = `0${s}`;
+  if (s.length !== 8 && s.length !== 13) return null;
+  const digits = [...s].map(Number);
+  const check = digits.pop();
+  const sum = digits.reverse().reduce((acc, d, i) => acc + d * (i % 2 === 0 ? 3 : 1), 0);
+  return (10 - (sum % 10)) % 10 === check ? s : null;
+}
+
+/** EAN-13 met prefix 2: weegschaalcode van de winkel, met gewicht of prijs erin. */
+export function isShopCode(code) {
+  return code.length === 13 && code[0] === '2';
+}
+
+function num(v) {
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function per100FromOff(n = {}) {
+  let kcal = num(n['energy-kcal_100g']);
+  if (kcal === null) {
+    const kj = num(n['energy-kj_100g']) ?? num(n.energy_100g);
+    if (kj !== null) kcal = kj / 4.184;
+  }
+  const r = (v) => (v === null ? null : Math.round(v * 10) / 10);
+  return {
+    kcal: r(kcal),
+    p: r(num(n.proteins_100g)),
+    c: r(num(n.carbohydrates_100g)),
+    f: r(num(n.fat_100g)),
+  };
+}
+
+const cleanBrand = (b) =>
+  (Array.isArray(b) ? b : String(b ?? '').split(','))
+    .map((x) => String(x).replace(/^[a-z]{2}:/, '').trim())
+    .filter(Boolean)[0] ?? '';
+
+/** Zet een Open Food Facts-product (barcode of zoekresultaat) om naar ons formaat. */
+export function productFromOff(o) {
+  const serving = num(o.serving_quantity);
+  const unit = [o.product_quantity_unit, o.serving_quantity_unit].includes('ml') ? 'ml' : 'g';
+  return {
+    code: String(o.code),
+    name: String(o.product_name_nl || o.product_name || o.product_name_fr || '').trim(),
+    brand: cleanBrand(o.brands),
+    unit,
+    serving: serving > 0 ? serving : null,
+    per100: per100FromOff(o.nutriments ?? {}),
+    source: 'off',
+  };
+}
+
+/** Open Food Facts wordt door vrijwilligers ingevuld: signaleer waarden die niet kunnen kloppen. */
+export function looksWrong(per100) {
+  if (!isComplete(per100)) return false;
+  const { kcal, p, c, f } = per100;
+  if (p + c + f > 105 || kcal > 905) return true;
+  const expected = 4 * p + 4 * c + 9 * f;
+  const diff = Math.abs(expected - kcal);
+  return diff > 40 && diff > 0.3 * Math.max(expected, kcal);
+}
+
+export function isoDate(d = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export function toDate(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, m - 1, d, 12); // middag: zomer- en winteruur verschuiven de dag niet
+}
+
+export function addDays(iso, n) {
+  const d = toDate(iso);
+  d.setDate(d.getDate() + n);
+  return isoDate(d);
+}
+
+export function mealForTime(d = new Date()) {
+  const h = d.getHours() + d.getMinutes() / 60;
+  if (h >= 4 && h < 11) return 'ontbijt';
+  if (h >= 11 && h < 15) return 'lunch';
+  if (h >= 17 && h < 22) return 'avondeten';
+  return 'snacks';
+}
+
+export function weekSummary(entries, endIso) {
+  const days = [];
+  for (let i = 6; i >= 0; i--) {
+    const date = addDays(endIso, -i);
+    const list = entries.filter((e) => e.date === date);
+    days.push({ date, logged: list.length > 0, total: sumMacros(list) });
+  }
+  const logged = days.filter((d) => d.logged);
+  const average = logged.length
+    ? Object.fromEntries(KEYS.map((k) => [k, logged.reduce((a, d) => a + d.total[k], 0) / logged.length]))
+    : null;
+  return { days, average, loggedCount: logged.length };
+}
+
+const str = (v, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '');
+const validDate = (v) => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v) && isoDate(toDate(v)) === v;
+
+function cleanItem(x) {
+  const per100 = {};
+  for (const k of KEYS) per100[k] = num(x?.per100?.[k]);
+  if (!isComplete(per100) || !str(x.name) || !str(x.code)) return null;
+  return { code: str(x.code), name: str(x.name), brand: str(x.brand), unit: x.unit === 'ml' ? 'ml' : 'g', per100 };
+}
+function cleanPortion(x) {
+  const item = cleanItem(x);
+  const amount = num(x?.amount);
+  return item && amount > 0 ? { ...item, amount } : null;
+}
+
+/** Controleert een back-upbestand. Gooit een fout als het geen back-up is; telt ongeldige regels. */
+export function readBackup(data) {
+  if (data?.app !== 'macrotracker' || !Array.isArray(data.entries)) throw new Error('Geen back-up van deze app');
+  let skipped = 0;
+  const pick = (list, fn) =>
+    (Array.isArray(list) ? list : []).map(fn).filter((x) => (x ? true : (skipped++, false)));
+  const entries = pick(data.entries, (x) => {
+    const p = cleanPortion(x);
+    if (!p || !str(x.id) || !validDate(x.date) || !MEAL_IDS.includes(x.meal)) return null;
+    return { ...p, id: str(x.id), date: x.date, meal: x.meal, ts: num(x.ts) ?? 0 };
+  });
+  const products = pick(data.products, (x) => {
+    const p = cleanItem(x);
+    return p && {
+      ...p, serving: num(x.serving) || null, source: x.source === 'off' ? 'off' : 'eigen',
+      lastUsed: num(x.lastUsed) ?? 0, lastAmount: num(x.lastAmount) || null,
+    };
+  });
+  const templates = pick(data.templates, (x) => {
+    const items = (Array.isArray(x?.items) ? x.items : []).map(cleanPortion).filter(Boolean);
+    return str(x?.id) && str(x?.name) && items.length ? { id: str(x.id), name: str(x.name), items } : null;
+  });
+  let goals = null;
+  if (data.goals) {
+    goals = Object.fromEntries(KEYS.map((k) => [k, num(data.goals[k])]));
+    if (!KEYS.every((k) => goals[k] > 0)) goals = null;
+  }
+  return { entries, products, templates, goals, skipped };
+}

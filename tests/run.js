@@ -1,6 +1,7 @@
 // Open /tests/ via een lokale webserver. Geen npm nodig.
 import * as L from '../js/logic.js';
 import { THEMAS, thema, contrast } from '../js/kleur.js';
+import { calcNeeds, profileErrors, cleanProfile } from '../js/behoefte.js';
 import { decode } from '../js/scanner.js';
 import { drawEan } from './ean.js';
 
@@ -84,6 +85,35 @@ test('elke kleurencombinatie blijft leesbaar, licht en donker', () => {
   }
   eq(bad, []);
 });
+const me = (o) => ({ weight: 80, height: 180, age: 30, sex: 'm', day: 'zittend', aim: 'behouden', sports: [{ id: 'kracht', hours: 3 }], ...o });
+test('behoefte: nagerekend voorbeeld', () => {
+  const r = calcNeeds(me());
+  // rust 800+1125-150+5 = 1780; x1,35 = 2403; sport 4x80x3/7 = 137; samen 2540
+  eq([r.rest, Math.round(r.maintain), r.goals], [1780, 2540, { kcal: 2550, p: 130, c: 315, f: 85 }]);
+});
+test('behoefte: afvallen en bijkomen', () => eq([calcNeeds(me({ aim: 'afvallen' })).goals.kcal, calcNeeds(me({ aim: 'bijkomen' })).goals.kcal, calcNeeds(me({ aim: 'afvallen' })).goals.p], [2150, 2800, 145]));
+test('behoefte: meer sport of gewicht geeft nooit minder', () => {
+  const k = (o) => calcNeeds(me(o)).maintain;
+  eq([k({ sports: [] }) < k({}), k({ weight: 70 }) < k({}), k({ day: 'actief' }) > k({}), k({ sex: 'v' }) < k({ sex: 'x' })], [true, true, true, true]);
+});
+test('behoefte: geen tekort bij laag gewicht, nooit onder rust, niet onder 18', () => {
+  const low = calcNeeds(me({ weight: 60, aim: 'afvallen' }));
+  let under = 0;
+  for (const weight of [66, 90, 150, 250]) for (const age of [18, 50, 90]) for (const sex of ['m', 'v']) {
+    const r = calcNeeds(me({ weight, age, sex, aim: 'afvallen', sports: [] }));
+    if (r.goals.kcal < r.rest - 25) under++;
+  }
+  eq([low.aim, low.lossBlocked, low.goals.kcal === calcNeeds(me({ weight: 60 })).goals.kcal, under, calcNeeds(me({ age: 17 }))], ['behouden', true, true, 0, { minor: true }]);
+});
+test('behoefte: macro’s tellen op tot de calorieën', () => {
+  const off = [];
+  for (const weight of [50, 80, 120, 200]) for (const aim of ['behouden', 'afvallen', 'bijkomen']) {
+    const { goals: g } = calcNeeds(me({ weight, aim }));
+    if (Math.abs(4 * g.p + 4 * g.c + 9 * g.f - g.kcal) > 15) off.push([weight, aim, g]);
+  }
+  eq(off, []);
+});
+test('behoefte: foute invoer geweigerd', () => eq([profileErrors(me()), profileErrors(me({ weight: null, sex: '', sports: [{ id: 'kracht', hours: 50 }] })), cleanProfile({ x: 1 })], [[], ['weight', 'sex', 'sports'], null]));
 for (const code of ['5400117585899', '3017620422003', '96385074']) {
   test(`scanner leest ${code}`, async () => {
     const cv = drawEan(code);

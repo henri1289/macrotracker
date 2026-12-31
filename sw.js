@@ -1,9 +1,9 @@
 // Houdt de app bruikbaar zonder internet. Eerst het netwerk (zodat updates meteen
 // doorkomen), met de bewaarde kopie als het netwerk traag of weg is.
-const CACHE = 'macrotracker-v2';
+const CACHE = 'macrotracker-v3';
 const SHELL = [
   './', 'index.html', 'style.css', 'manifest.webmanifest',
-  'js/app.js', 'js/logic.js', 'js/kleur.js', 'js/store.js', 'js/api.js', 'js/scanner.js',
+  'js/app.js', 'js/logic.js', 'js/kleur.js', 'js/behoefte.js', 'js/store.js', 'js/api.js', 'js/scanner.js',
   'vendor/zxing/reader.js', 'vendor/zxing/share.js', 'vendor/zxing/zxing_reader.wasm',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
 ];

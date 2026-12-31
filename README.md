@@ -2,7 +2,7 @@
 
 Scan de barcode van een product, voeg het toe aan een maaltijd en zie je calorieën, eiwitten, koolhydraten en vetten per dag en per week. Een webapp in het Nederlands, zonder account, voor iPhone en Android.
 
-Dranken worden bij het scannen herkend en in cl gelogd. Onder Instellingen stel je zelf de kleuren samen.
+Dranken worden bij het scannen herkend en in cl gelogd. Onder Instellingen stel je zelf de kleuren samen en laat je je dagdoelen berekenen op basis van gewicht, grootte, leeftijd en sport (Mifflin-St Jeor en MET-waarden).
 
 ## Op GitHub zetten
 

@@ -50,5 +50,7 @@ export const goals = () => state.settings.get('goals')?.value ?? null;
 export const setGoals = (value) => write({ put: { settings: [{ key: 'goals', value }] } });
 export const colors = () => state.settings.get('colors')?.value ?? null;
 export const setColors = (value) => write({ put: { settings: [{ key: 'colors', value }] } });
+export const profile = () => state.settings.get('profile')?.value ?? null;
+export const setProfile = (value) => write({ put: { settings: [{ key: 'profile', value }] } });
 export const entriesOn = (date) =>
   [...state.entries.values()].filter((e) => e.date === date).sort((a, b) => a.ts - b.ts);

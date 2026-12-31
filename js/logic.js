@@ -1,5 +1,6 @@
 // Zuivere rekenlogica: geen DOM, geen netwerk, dus apart te testen (zie tests/).
 import { geldig as validColors } from './kleur.js';
+import { cleanProfile } from './behoefte.js';
 
 export const KEYS = ['kcal', 'p', 'c', 'f'];
 export const MEALS = [
@@ -238,5 +239,5 @@ export function readBackup(data) {
     if (!KEYS.every((k) => goals[k] > 0)) goals = null;
   }
   const colors = validColors(data.colors) ? { hoofd: data.colors.hoofd, tweede: data.colors.tweede } : null;
-  return { entries, products, templates, goals, colors, skipped };
+  return { entries, products, templates, goals, colors, profile: cleanProfile(data.profile), skipped };
 }

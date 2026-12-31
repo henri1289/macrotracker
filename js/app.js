@@ -2,6 +2,7 @@ import * as L from './logic.js';
 import * as S from './store.js';
 import * as api from './api.js';
 import { STANDAARD, THEMAS, geldig, thema } from './kleur.js';
+import * as N from './behoefte.js';
 import { startCamera, decodeFile } from './scanner.js';
 
 const { state } = S;
@@ -168,7 +169,7 @@ function viewDay() {
           h('b', {}, n0(sum[k]), h('small', {}, g ? ` / ${n0(g[k])} g` : ' g')), g && meter(sum[k], g[k], label))))),
     !g && h('section', { class: 'card hint' }, h('h2', {}, 'Stel je dagdoelen in'),
       h('p', { class: 'muted' }, 'Dan zie je hoeveel je vandaag nog over hebt.'),
-      h('div', { class: 'btns' }, btn('Doelen instellen', openGoals, 'primary'))),
+      h('div', { class: 'btns' }, btn('Zelf invullen', openGoals), btn('Berekenen', openCalc, 'primary'))),
     [...L.MEALS, L.OLD_MEAL].map((m) => [m, list.filter((e) => e.meal === m.id)])
       .filter(([m, items]) => m !== L.OLD_MEAL || items.length).map(([m, items]) => mealCard(m, items)),
   ].filter(Boolean);
@@ -528,6 +529,76 @@ function weekChart(days, goal) {
     goal && h('text', { x: 0, y: 10 }, `- - doel ${n0(goal)} kcal`));
 }
 
+/* ---------- behoefte berekenen ---------- */
+function options(list, value, attrs = {}) {
+  const sel = h('select', attrs, list.map((x) => h('option', { value: x.id }, x.name)));
+  sel.value = value;
+  return sel;
+}
+function openCalc() {
+  const p = S.profile();
+  const number = (v, mode = 'decimal') => h('input', { inputmode: mode, autocomplete: 'off', value: inputNum(v) });
+  const f = { weight: number(p?.weight), height: number(p?.height), age: number(p?.age, 'numeric') };
+  const sex = options([{ id: '', name: 'Kies…' }, ...N.SEXES], p?.sex ?? '');
+  const day = options(N.DAYS, p?.day ?? 'zittend');
+  const aim = options(N.AIMS, p?.aim ?? 'behouden');
+  const rows = h('div');
+  const addSport = (s) => {
+    const row = h('div', { class: 'row sport' }, options(N.SPORTS, s?.id ?? 'kracht', { 'aria-label': 'Sport' }),
+      h('input', { inputmode: 'decimal', autocomplete: 'off', placeholder: 'uur', 'aria-label': 'Uren per week', value: inputNum(s?.hours) }),
+      iconBtn('x', 'Sport weghalen', () => row.remove()));
+    rows.append(row);
+  };
+  (p ? p.sports : [null]).forEach(addSport);
+  const err = h('p', { class: 'error', role: 'alert' });
+  const submit = (e) => {
+    e.preventDefault();
+    const height = L.parseNum(f.height.value);
+    const sports = [...rows.children].map((r) => ({ id: r.querySelector('select').value, raw: r.querySelector('input').value.trim() }))
+      .filter((s) => s.raw && L.parseNum(s.raw) !== 0).map((s) => ({ id: s.id, hours: L.parseNum(s.raw) }));
+    const next = {
+      weight: L.parseNum(f.weight.value), height: height && height < 3 ? Math.round(height * 100) : height, // 1,80 m mag ook
+      age: L.parseNum(f.age.value), sex: sex.value, day: day.value, aim: aim.value, sports,
+    };
+    const bad = N.profileErrors(next);
+    for (const [k, el] of Object.entries({ ...f, sex })) el.setAttribute('aria-invalid', bad.includes(k));
+    if (bad.length) {
+      const text = { weight: 'je gewicht in kg', height: 'je grootte in cm', age: 'je leeftijd', sex: 'je geslacht', sports: 'je uren sport per week (samen hoogstens 40)' };
+      err.textContent = `Controleer ${bad.map((k) => text[k] ?? k).join(', ')}.`;
+      return;
+    }
+    guard(async () => { await S.setProfile(next); showNeeds(N.calcNeeds(next)); });
+  };
+  sheet('Bereken je behoefte', h('form', { onsubmit: submit },
+    h('div', { class: 'grid2' }, field('Gewicht (kg)', f.weight), field('Grootte (cm)', f.height), field('Leeftijd', f.age), field('Geslacht', sex)),
+    field('Je dag, zonder sport', day),
+    h('p', { class: 'muted sub' }, 'Sport, in uren per week'), rows, btn('Sport toevoegen', () => addSport(null), 'wide'),
+    field('Je doel', aim), err,
+    h('p', { class: 'muted sub' }, 'Deze gegevens blijven op je toestel.'),
+    h('div', { class: 'btns' }, h('button', { class: 'btn primary' }, 'Bereken'))));
+}
+function showNeeds(r) {
+  if (r.minor) {
+    sheet('Nog in de groei', h('p', {}, 'Deze berekening klopt alleen voor volwassenen. Onder 18 jaar heb je extra energie nodig om te groeien, en hoeveel verschilt per persoon.'),
+      h('p', { class: 'sub' }, 'Vraag je huisarts of een diëtist wat bij jou past.'), h('div', { class: 'btns' }, btn('Terug', openCalc)));
+    return;
+  }
+  const line = (label, v) => h('tr', {}, h('td', {}, label), h('td', {}, `${n0(v)} kcal`));
+  const diff = r.goals.kcal - r.maintain;
+  sheet('Jouw schatting', h('div', { class: 'facts' }, facts(r.goals)),
+    r.lossBlocked && h('p', { class: 'warn' }, 'Je gewicht is al laag voor je grootte. Daarom rekent de app met op gewicht blijven, niet met afvallen.'),
+    r.underweight && h('p', { class: 'warn' }, 'Je gewicht ligt onder wat voor je grootte gezond is. Bespreek het eens met je huisarts.'),
+    h('table', {}, h('tbody', {}, line('Je lichaam in rust', r.rest), line('Je dag', r.daily), line('Sport, gemiddeld per dag', r.sport),
+      line('Om op gewicht te blijven', r.maintain),
+      r.aim !== 'behouden' && line(r.aim === 'afvallen' ? 'Minder, om rustig af te vallen' : 'Extra, om rustig bij te komen', Math.abs(diff)))),
+    h('p', { class: 'muted sub' }, `Eiwit: ${n1(r.perKg)} g per kg lichaamsgewicht${r.bmi > 27.5 ? ', gerekend op een lager gewicht dan je weegt' : ''}. Vet: 30% van je calorieën. De rest is koolhydraten.`),
+    h('p', { class: 'muted sub' }, 'Dit is een schatting en kan er enkele honderden kcal naast zitten. Volg je gewicht een paar weken en stuur bij. Ben je zwanger, geef je borstvoeding of heb je een aandoening, vraag dan raad aan je arts of diëtist.'),
+    h('div', { class: 'btns' }, btn('Terug', openCalc), btn('Gebruik als dagdoel', () => guard(async () => {
+      await S.setGoals(r.goals);
+      closeSheet(); render(); toast('Dagdoelen ingesteld');
+    }), 'primary')));
+}
+
 /* ---------- instellingen ---------- */
 function openGoals() {
   const g = S.goals();
@@ -548,7 +619,7 @@ function openGoals() {
   note, err, h('div', { class: 'btns' }, h('button', { class: 'btn primary' }, 'Bewaren'))));
 }
 async function exportBackup() {
-  const data = { app: 'macrotracker', version: 1, exported: new Date().toISOString(), goals: S.goals(), colors: S.colors(),
+  const data = { app: 'macrotracker', version: 1, exported: new Date().toISOString(), goals: S.goals(), colors: S.colors(), profile: S.profile(),
     entries: [...state.entries.values()], products: [...state.products.values()], templates: [...state.templates.values()] };
   const file = new File([JSON.stringify(data)], `macrotracker-${L.isoDate()}.json`, { type: 'application/json' });
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
@@ -567,9 +638,9 @@ async function importBackup(e) {
   sheet('Back-up terugzetten',
     h('p', {}, `${b.entries.length} gelogde items, ${b.products.length} producten en ${b.templates.length} vaste maaltijden.`),
     b.skipped > 0 && h('p', { class: 'warn' }, `${b.skipped === 1 ? '1 regel is' : `${b.skipped} regels zijn`} onleesbaar en ${b.skipped === 1 ? 'wordt' : 'worden'} overgeslagen.`),
-    h('p', { class: 'muted sub' }, 'Wat al op dit toestel staat, blijft staan. Items die in beide zitten, krijgen de versie uit de back-up, net als je doelen en kleuren.'),
+    h('p', { class: 'muted sub' }, 'Wat al op dit toestel staat, blijft staan. Items die in beide zitten, krijgen de versie uit de back-up, net als je doelen, kleuren en rekengegevens.'),
     h('div', { class: 'btns' }, btn('Annuleren', closeSheet), btn('Terugzetten', () => guard(async () => {
-      await S.write({ put: { entries: b.entries, products: b.products, templates: b.templates, settings: ['goals', 'colors'].filter((k) => b[k]).map((k) => ({ key: k, value: b[k] })) } });
+      await S.write({ put: { entries: b.entries, products: b.products, templates: b.templates, settings: ['goals', 'colors', 'profile'].filter((k) => b[k]).map((k) => ({ key: k, value: b[k] })) } });
       applyColors(S.colors()); closeSheet(); render(); toast('Back-up teruggezet');
     }), 'primary')));
 }
@@ -579,7 +650,7 @@ function viewMore() {
     h('h1', {}, 'Instellingen'),
     h('section', { class: 'card' }, h('h2', {}, 'Dagdoelen'),
       h('p', { class: 'muted' }, g ? `${n0(g.kcal)} kcal · ${n0(g.p)} g eiwit · ${n0(g.c)} g koolhydraten · ${n0(g.f)} g vet` : 'Nog niet ingesteld.'),
-      h('div', { class: 'btns' }, btn(g ? 'Aanpassen' : 'Doelen instellen', openGoals))),
+      h('div', { class: 'btns' }, btn(g ? 'Aanpassen' : 'Zelf invullen', openGoals), btn('Berekenen', openCalc))),
     colorCard(),
     h('section', { class: 'card' }, h('h2', {}, 'Back-up'),
       h('p', { class: 'muted' }, 'Je gegevens staan enkel op dit toestel. Wis je de browsergegevens of verwijder je de app, dan zijn ze weg. Maak dus af en toe een back-up.'),

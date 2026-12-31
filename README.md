@@ -2,6 +2,8 @@
 
 Scan de barcode van een product, voeg het toe aan een maaltijd en zie je calorieën, eiwitten, koolhydraten en vetten per dag en per week. Een webapp in het Nederlands, zonder account, voor iPhone en Android.
 
+Dranken worden bij het scannen herkend en in cl gelogd. Onder Instellingen stel je zelf de kleuren samen.
+
 ## Op GitHub zetten
 
 1. Zet alle bestanden in een GitHub-repository, op de branch `main`. Met een gratis account moet de repository publiek zijn.

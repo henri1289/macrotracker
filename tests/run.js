@@ -1,5 +1,6 @@
 // Open /tests/ via een lokale webserver. Geen npm nodig.
 import * as L from '../js/logic.js';
+import { THEMAS, thema, contrast } from '../js/kleur.js';
 import { decode } from '../js/scanner.js';
 import { drawEan } from './ean.js';
 
@@ -48,6 +49,40 @@ test('back-up: vreemd bestand geweigerd, kapotte regels overgeslagen', () => {
   try { L.readBackup({ entries: [] }); } catch { threw = true; }
   const r = L.readBackup({ app: 'macrotracker', entries: [entry(), entry({ date: '2026-02-31' }), entry({ amount: 'x' }), null] });
   eq([threw, r.entries.length, r.skipped], [true, 1, 3]);
+});
+const off = (o) => L.productFromOff({ code: '1', product_name: 'x', nutriments: { 'energy-kcal_100g': 42, proteins_100g: 0, carbohydrates_100g: 10.6, fat_100g: 0 }, ...o });
+test('drank: cola in ml, blikje als standaardhoeveelheid, in cl', () => {
+  const p = off({ product_quantity: 330, product_quantity_unit: 'ml', serving_quantity: 330, serving_quantity_unit: 'ml', categories_tags: ['en:beverages', 'en:sodas'] });
+  eq([p.drink, p.unit, L.defaultAmount(p), L.toShown(p, L.defaultAmount(p)), L.shownUnit(p), L.mealFor(p, 'lunch')], [true, 'ml', 330, 33, 'cl', 'dranken']);
+  eq(L.macrosFor(p.per100, L.fromShown(p, 33)).kcal.toFixed(1), '138.6');
+});
+test('drank: bier dat als 330 g in de databank staat', () => eq([off({ product_quantity: 330, product_quantity_unit: 'g', categories_tags: ['en:beverages', 'en:beers'] })].map((p) => [p.drink, p.unit]), [[true, 'ml']]));
+test('drank: melk, en grote fles valt terug op een glas', () => {
+  const p = off({ quantity: '1,5 l', serving_quantity: 100, serving_quantity_unit: 'ml', categories_tags: ['en:dairies', 'en:milks'] });
+  eq([p.drink, p.pack, p.serving, L.defaultAmount(p)], [true, 1500, null, 250]);
+});
+test('geen drank: olijfolie in ml, gemalen koffie, melkpoeder, yoghurt', () => {
+  eq([['750 ml', ['en:olive-oils']], ['250 g', ['en:beverages', 'en:ground-coffees', 'en:ground-coffee']], ['400 g', ['en:milks', 'en:milk-powders', 'en:powdered-milks']], ['500 g', ['en:dairies', 'en:yogurts']]].map(([quantity, categories_tags]) => off({ quantity, categories_tags }).drink), [false, false, false, false]);
+});
+test('water zonder waarden is 0, frisdrank zonder waarden blijft onbekend', () => {
+  eq([['en:beverages', 'en:waters', 'en:unsweetened-beverages'], ['en:beverages', 'en:waters', 'en:flavored-waters'], ['en:beverages', 'en:sodas']].map((categories_tags) => off({ nutriments: {}, categories_tags }).per100.kcal), [0, null, null]);
+});
+test('wijn geeft geen valse waarschuwing, kJ als kcal wel', () => eq([L.looksWrong({ kcal: 82, p: 0.1, c: 0.6, f: 0 }, true), L.looksWrong({ kcal: 10, p: 0, c: 20, f: 0 }, true)], [false, true]));
+test('eten toegevoegd vanuit Dranken gaat naar een maaltijd', () => eq(L.mealFor({ drink: false }, 'dranken', new Date(2026, 0, 1, 12)), 'lunch'));
+test('back-up: oude snacks, dranken en kleuren blijven bewaard', () => {
+  const r = L.readBackup({ app: 'macrotracker', entries: [entry({ meal: 'snacks' }), entry({ meal: 'dranken', drink: true, unit: 'ml' })], colors: { hoofd: '#112233', tweede: '#ffffff', x: 1 } });
+  eq([r.entries.map((e) => [e.meal, e.drink ?? null]), r.colors, L.readBackup({ app: 'macrotracker', entries: [], colors: { hoofd: 'rood' } }).colors], [[['snacks', null], ['dranken', true]], { hoofd: '#112233', tweede: '#ffffff' }, null]);
+});
+test('elke kleurencombinatie blijft leesbaar, licht en donker', () => {
+  const extreme = { a: { hoofd: '#ffffff', tweede: '#ffffff' }, b: { hoofd: '#000000', tweede: '#000000' }, c: { hoofd: '#ffff00', tweede: '#fffbe0' }, d: { hoofd: '#777777', tweede: '#787878' } };
+  const bad = [];
+  for (const [n, k] of Object.entries({ ...THEMAS, ...extreme })) for (const d of [false, true]) {
+    const t = thema(k, d);
+    const card = d ? '#191919' : '#ffffff';
+    const ok = contrast(t['--hero'], t['--heroink']) >= 4.5 && contrast(t['--btn'], t['--btnink']) >= 4.5 && contrast(t['--sun'], t['--hero']) >= 3 && contrast(t['--staaf'], card) >= 3 && contrast(t['--accent'], d ? '#0f1110' : '#f6f7f5') >= 4.5;
+    if (!ok) bad.push(`${n} ${d ? 'donker' : 'licht'}`);
+  }
+  eq(bad, []);
 });
 for (const code of ['5400117585899', '3017620422003', '96385074']) {
   test(`scanner leest ${code}`, async () => {

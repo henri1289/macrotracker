@@ -1,6 +1,7 @@
 import * as L from './logic.js';
 import * as S from './store.js';
 import * as api from './api.js';
+import { STANDAARD, THEMAS, geldig, thema } from './kleur.js';
 import { startCamera, decodeFile } from './scanner.js';
 
 const { state } = S;
@@ -41,7 +42,7 @@ const n1 = (v) => nf1.format(v);
 const inputNum = (v) => (v === null || v === undefined ? '' : String(Math.round(v * 100) / 100).replace('.', ','));
 const fmtDate = (iso, o) => new Intl.DateTimeFormat('nl-BE', o).format(L.toDate(iso));
 const uid = () => crypto.randomUUID();
-const mealName = (id) => L.MEALS.find((m) => m.id === id).name;
+const mealName = (id) => [...L.MEALS, L.OLD_MEAL].find((m) => m.id === id).name;
 
 let toastTimer;
 function toast(msg, undo) {
@@ -60,6 +61,40 @@ async function guard(fn) {
   }
 }
 
+/** "33 cl", "200 g": dranken in cl. */
+const fmtAmount = (x) => `${n1(L.toShown(x, x.amount))} ${L.shownUnit(x)}`;
+
+/* ---------- kleuren ---------- */
+const dark = matchMedia('(prefers-color-scheme: dark)');
+let colors = STANDAARD;
+function applyColors(choice) {
+  colors = geldig(choice) ? choice : STANDAARD;
+  for (const [k, v] of Object.entries(thema(colors, dark.matches))) document.documentElement.style.setProperty(k, v);
+}
+dark.addEventListener('change', () => applyColors(colors));
+function colorCard() {
+  const box = h('section', { class: 'card' });
+  const pick = (k) => guard(async () => { applyColors(k); draw(); await S.setColors(k); });
+  function draw() {
+    const same = (k) => k.hoofd === colors.hoofd && k.tweede === colors.tweede;
+    const input = (label, key) => {
+      const i = h('input', { type: 'color', value: colors[key], oninput: () => applyColors({ ...colors, [key]: i.value }), onchange: () => pick({ ...colors, [key]: i.value }) });
+      return h('label', { class: 'colorfield' }, i, label);
+    };
+    box.replaceChildren(h('h2', {}, 'Kleuren'),
+      h('div', { class: 'themes' }, Object.entries(THEMAS).map(([name, k]) => {
+        const swatch = h('span', { class: 'swatch', 'aria-hidden': 'true' });
+        swatch.style.background = `linear-gradient(135deg, ${k.hoofd} 50%, ${k.tweede} 50%)`;
+        return h('button', { type: 'button', 'aria-pressed': String(same(k)), onclick: () => pick(k) }, swatch, name);
+      })),
+      h('p', { class: 'own' }, 'Of kies ze zelf'),
+      h('div', { class: 'grid2' }, input('Hoofdkleur', 'hoofd'), input('Tweede kleur', 'tweede')),
+      h('p', { class: 'muted' }, 'Is een kleur slecht leesbaar, dan past de app ze op die plaats een beetje aan.'));
+  }
+  draw();
+  return box;
+}
+
 /* ---------- onderblad (dialog) ---------- */
 let sheetCtl = null; // wordt afgebroken zodra het blad wisselt of sluit: stopt camera en late antwoorden
 function sheet(title, ...body) {
@@ -72,8 +107,12 @@ function sheet(title, ...body) {
   $sheet.scrollTop = 0;
   return sheetCtl.signal;
 }
-function closeSheet() { if ($sheet.open) $sheet.close(); }
+function closeSheet() {
+  sheetCtl?.abort(); // meteen, zodat de camera zeker stopt
+  if ($sheet.open) $sheet.close();
+}
 $sheet.addEventListener('close', () => {
+  if ($sheet.open) return; // 'close' komt met vertraging: er kan al een nieuw blad open zijn
   sheetCtl?.abort();
   document.body.append($toast);
   $sheet.replaceChildren();
@@ -97,11 +136,11 @@ function render() {
 }
 
 /* ---------- dag ---------- */
-function meter(key, value, goal, label) {
+function meter(value, goal, label) {
   const w = goal ? Math.min(100, (value / goal) * 100) : 0;
   return h('svg', { class: 'meter', viewBox: '0 0 100 8', preserveAspectRatio: 'none', role: 'img', 'aria-label': `${label}: ${n0(value)}${goal ? ` van ${n0(goal)}` : ''}` },
-    h('rect', { width: 100, height: 8, fill: `var(--${key}-track)` }),
-    h('rect', { width: w, height: 8, fill: `var(--${key})` }));
+    h('rect', { width: 100, height: 8, class: 'track' }),
+    h('rect', { width: w, height: 8, class: 'fill' }));
 }
 function dayLabel(iso) {
   if (iso === today) return 'Vandaag';
@@ -120,28 +159,30 @@ function viewDay() {
       h('button', { type: 'button', class: 'day', onclick: () => { date = today; render(); }, 'aria-label': `${dayLabel(date)}, ga naar vandaag` },
         dayLabel(date), ' ', h('span', { class: 'muted' }, fmtDate(date, { day: 'numeric', month: 'short' }))),
       iconBtn('right', 'Volgende dag', go(1))),
-    h('section', { class: 'card', 'aria-label': 'Dagtotaal' },
+    h('section', { class: 'card total', 'aria-label': 'Dagtotaal' },
       h('div', { class: 'hero' }, h('strong', {}, n0(sum.kcal)), h('span', { class: 'muted' }, g ? `/ ${n0(g.kcal)} kcal` : 'kcal'),
         g && h('span', { class: 'rest muted' }, left >= 0 ? `nog ${n0(left)}` : `${n0(-left)} boven je doel`)),
-      g && meter('kcal', sum.kcal, g.kcal, 'Calorieën'),
+      g && meter(sum.kcal, g.kcal, 'Calorieën'),
       h('div', { class: 'trio' }, [['p', 'Eiwit'], ['c', 'Koolh.'], ['f', 'Vet']].map(([k, label]) =>
         h('div', {}, h('span', { class: 'muted' }, label),
-          h('b', {}, n0(sum[k]), h('small', {}, g ? ` / ${n0(g[k])} g` : ' g')), g && meter(k, sum[k], g[k], label))))),
+          h('b', {}, n0(sum[k]), h('small', {}, g ? ` / ${n0(g[k])} g` : ' g')), g && meter(sum[k], g[k], label))))),
     !g && h('section', { class: 'card hint' }, h('h2', {}, 'Stel je dagdoelen in'),
       h('p', { class: 'muted' }, 'Dan zie je hoeveel je vandaag nog over hebt.'),
       h('div', { class: 'btns' }, btn('Doelen instellen', openGoals, 'primary'))),
-    L.MEALS.map((m) => mealCard(m, list.filter((e) => e.meal === m.id))),
+    [...L.MEALS, L.OLD_MEAL].map((m) => [m, list.filter((e) => e.meal === m.id)])
+      .filter(([m, items]) => m !== L.OLD_MEAL || items.length).map(([m, items]) => mealCard(m, items)),
   ].filter(Boolean);
 }
 function mealCard(meal, list) {
+  const cl = list.reduce((a, e) => a + (e.drink ? e.amount / 10 : 0), 0);
   return h('section', { class: 'card meal', 'aria-label': meal.name },
     h('header', {}, h('h2', { class: 'grow' }, meal.name),
-      list.length > 0 && h('span', { class: 'num muted' }, `${n0(L.sumMacros(list).kcal)} kcal`),
+      list.length > 0 && h('span', { class: 'num muted' }, `${meal.id === 'dranken' && cl ? `${n1(cl)} cl · ` : ''}${n0(L.sumMacros(list).kcal)} kcal`),
       list.length > 0 && iconBtn('star', `${meal.name} bewaren als vaste maaltijd`, () => openSaveTemplate(meal, list)),
-      iconBtn('plus', `Toevoegen aan ${meal.name}`, () => openAdd(meal.id), 'add')),
+      meal !== L.OLD_MEAL && iconBtn('plus', `Toevoegen aan ${meal.name}`, () => openAdd(meal.id), 'add')),
     list.length > 0 && h('ul', { class: 'list' }, list.map((e) => {
       const m = L.macrosFor(e.per100, e.amount);
-      return h('li', {}, itemBtn(e.name, `${n1(e.amount)} ${e.unit} · E ${n0(m.p)} · K ${n0(m.c)} · V ${n0(m.f)}`, n0(m.kcal), () => openAmount({ entry: e })));
+      return h('li', {}, itemBtn(e.name, `${fmtAmount(e)} · E ${n0(m.p)} · K ${n0(m.c)} · V ${n0(m.f)}`, n0(m.kcal), () => openAmount({ entry: e })));
     })));
 }
 function itemBtn(name, sub, right, onclick) {
@@ -154,7 +195,7 @@ function itemBtn(name, sub, right, onclick) {
 async function addPortions(items, meal, day = date) {
   const now = Date.now();
   const entries = items.map((x, i) => ({
-    id: uid(), date: day, meal, ts: now + i, code: x.code, name: x.name, brand: x.brand, unit: x.unit, per100: x.per100, amount: x.amount,
+    id: uid(), date: day, meal, ts: now + i, code: x.code, name: x.name, brand: x.brand, unit: x.unit, drink: x.drink, per100: x.per100, amount: x.amount,
   }));
   await S.write({ put: { entries } });
   render();
@@ -168,8 +209,8 @@ const recentProducts = () => [...state.products.values()].sort((a, b) => (b.last
 function productRow(p, meal) {
   const sub = [p.brand, L.isComplete(p.per100) ? `${n0(p.per100.kcal)} kcal / 100 ${p.unit}` : 'waarden onvolledig'].filter(Boolean).join(' · ');
   return h('li', {}, itemBtn(p.name, sub, null, () => choose(p, meal)),
-    p.lastAmount && iconBtn('plus', `${p.name}: ${n1(p.lastAmount)} ${p.unit} meteen toevoegen`, () => guard(async () => {
-      await addPortions([{ ...p, amount: p.lastAmount }], meal);
+    p.lastAmount && iconBtn('plus', `${p.name}: ${fmtAmount({ ...p, amount: p.lastAmount })} meteen toevoegen`, () => guard(async () => {
+      await addPortions([{ ...p, amount: p.lastAmount }], L.mealFor(p, meal));
       closeSheet();
     }), 'add'));
 }
@@ -222,7 +263,8 @@ function openAdd(meal) {
 
 /** Een gekozen product: eigen producten direct, zoekresultaten eerst volledig ophalen (portie, ml). */
 async function choose(p, meal) {
-  if (state.products.has(p.code)) return openAmount({ product: state.products.get(p.code), meal });
+  const mine = state.products.get(p.code);
+  if (mine) return needsCheck(mine) ? handleCode(p.code, meal) : openAmount({ product: mine, meal });
   const signal = sheet(p.name, h('div', { class: 'spin', role: 'status', 'aria-label': 'Laden' }));
   let full = null;
   try { full = await api.fetchProduct(p.code); } catch (e) { console.warn(e); }
@@ -236,19 +278,26 @@ function useProduct(p, meal) {
 }
 
 /* ---------- scannen ---------- */
+/** Bewaard voor de app dranken kende: één keer opnieuw opzoeken. */
+const needsCheck = (p) => p.source === 'off' && p.drink === undefined;
 async function handleCode(code, meal) {
   const mine = state.products.get(code);
-  if (mine) return openAmount({ product: mine, meal });
+  if (mine && !needsCheck(mine)) return openAmount({ product: mine, meal });
   const signal = sheet('Product zoeken', h('div', { class: 'spin', role: 'status', 'aria-label': 'Zoeken' }), h('p', { class: 'muted num' }, code));
   let p;
   try { p = await api.fetchProduct(code); } catch (e) {
     console.warn(e);
     if (signal.aborted) return;
+    if (mine) return openAmount({ product: mine, meal });
     sheet('Geen verbinding met de databank', h('p', {}, `Barcode ${code} kon niet opgezocht worden.`),
       h('div', { class: 'btns' }, btn('Zelf invullen', () => openForm({ code, meal })), btn('Opnieuw', () => handleCode(code, meal), 'primary')));
     return;
   }
   if (signal.aborted) return;
+  if (mine) {
+    const drink = p?.drink ?? false;
+    return openAmount({ product: { ...mine, drink, unit: drink ? 'ml' : mine.unit, pack: p?.pack ?? null, serving: p ? p.serving : mine.serving, lastAmount: drink ? null : mine.lastAmount }, meal });
+  }
   if (p) return useProduct(p, meal);
   if (L.isShopCode(code)) {
     return openForm({ meal, note: 'Dit is een weegschaalcode van de winkel: ze verandert per pakje. Vul de waarden in; je vindt het product daarna terug op naam.' });
@@ -301,7 +350,7 @@ function facts(m) {
     h('div', {}, h('b', {}, k === 'kcal' ? n0(m[k]) : n1(m[k])), h('span', {}, l)));
 }
 function mealSelect(value) {
-  const sel = h('select', {}, L.MEALS.map((m) => h('option', { value: m.id }, m.name)));
+  const sel = h('select', {}, [...L.MEALS, value === L.OLD_MEAL.id && L.OLD_MEAL].filter(Boolean).map((m) => h('option', { value: m.id }, m.name)));
   sel.value = value;
   return sel;
 }
@@ -311,17 +360,25 @@ function openAmount({ product, meal, entry }) {
   const known = state.products.get(x.code);
   const day = entry?.date ?? date;
   const serving = (known ?? product)?.serving;
-  const amount = h('input', { class: 'big', inputmode: 'decimal', value: inputNum(entry?.amount ?? product.lastAmount ?? serving ?? 100), oninput: update, onfocus: (e) => e.target.select() });
-  const sel = mealSelect(entry?.meal ?? meal);
+  const unit = L.shownUnit(x);
+  const pack = x.drink ? (known ?? product)?.pack : null;
+  const amount = h('input', { class: 'big', inputmode: 'decimal', value: inputNum(L.toShown(x, entry?.amount ?? L.defaultAmount(product))), oninput: update, onfocus: (e) => e.target.select() });
+  const sel = mealSelect(entry?.meal ?? L.mealFor(product, meal));
   const out = h('div', { class: 'facts', 'aria-live': 'polite' });
   const err = h('p', { class: 'error', role: 'alert' });
   const set = (v) => () => { amount.value = inputNum(v); update(); };
-  const chips = [...new Map([[serving, `Portie ${inputNum(serving)} ${x.unit}`], [50, `50 ${x.unit}`], [100, `100 ${x.unit}`], [150, `150 ${x.unit}`], [200, `200 ${x.unit}`]].filter(([v]) => v).reverse()).entries()].reverse();
+  // De eerste keuze per hoeveelheid wint, zodat een blikje van 33 cl niet dubbel staat.
+  const chips = new Map();
+  const chip = (v, label) => { if (v && !chips.has(v)) chips.set(v, `${label}${inputNum(v)} ${unit}`); };
+  if (pack && pack <= 1000) chip(L.toShown(x, pack), 'Hele verpakking ');
+  if (serving) chip(L.toShown(x, serving), 'Portie ');
+  for (const v of x.drink ? [15, 20, 25, 33, 50] : [50, 100, 150, 200]) chip(v, '');
+  const entered = () => { const v = L.parseNum(amount.value); return v === null ? null : L.fromShown(x, v); };
   function update() {
-    out.replaceChildren(...facts(L.macrosFor(x.per100, L.parseNum(amount.value) ?? 0)));
+    out.replaceChildren(...facts(L.macrosFor(x.per100, entered() ?? 0)));
   }
   const save = () => guard(async () => {
-    const v = L.parseNum(amount.value);
+    const v = entered();
     if (!v || v > 10000) { err.textContent = 'Vul een geldige hoeveelheid in.'; amount.setAttribute('aria-invalid', 'true'); return; }
     if (entry) {
       await S.write({ put: { entries: [{ ...entry, amount: v, meal: sel.value }] } });
@@ -334,10 +391,10 @@ function openAmount({ product, meal, entry }) {
   });
   sheet(x.name, x.brand && h('p', { class: 'muted' }, x.brand),
     h('form', { onsubmit: (e) => { e.preventDefault(); save(); } },
-      h('label', { class: 'field' }, h('span', {}, `Hoeveelheid in ${x.unit === 'ml' ? 'milliliter' : 'gram'}`), amount),
-      h('div', { class: 'chips' }, chips.map(([v, label]) => h('button', { type: 'button', onclick: set(v) }, label))),
+      h('label', { class: 'field' }, h('span', {}, `Hoeveelheid in ${{ cl: 'centiliter (cl)', ml: 'milliliter', g: 'gram' }[unit]}`), amount),
+      h('div', { class: 'chips' }, [...chips].map(([v, label]) => h('button', { type: 'button', onclick: set(v) }, label))),
       h('label', { class: 'field' }, h('span', {}, 'Maaltijd'), sel), out,
-      L.looksWrong(x.per100) && h('p', { class: 'warn' }, 'De calorieën en macro’s van dit product passen niet goed bij elkaar. Vergelijk ze even met het etiket.'),
+      L.looksWrong(x.per100, x.drink) && h('p', { class: 'warn' }, 'De calorieën en macro’s van dit product passen niet goed bij elkaar. Vergelijk ze even met het etiket.'),
       err,
       h('div', { class: 'btns' },
         entry
@@ -354,28 +411,38 @@ function openAmount({ product, meal, entry }) {
 /* ---------- eigen product ---------- */
 function field(label, input) { return h('label', { class: 'field' }, h('span', {}, label), input); }
 function openForm({ product, code, meal, note }) {
-  const p = product ?? { code: code ?? `eigen-${uid()}`, name: '', brand: '', unit: 'g', serving: null, per100: {} };
+  const p = product ?? { code: code ?? `eigen-${uid()}`, name: '', brand: '', unit: meal === 'dranken' ? 'ml' : 'g', drink: meal === 'dranken', serving: null, per100: {} };
   const text = (v) => h('input', { value: v ?? '', autocomplete: 'off', maxlength: 120 });
   const number = (v) => h('input', { inputmode: 'decimal', autocomplete: 'off', value: inputNum(v) });
-  const f = { name: text(p.name), brand: text(p.brand), serving: number(p.serving), kcal: number(p.per100.kcal), p: number(p.per100.p), c: number(p.per100.c), f: number(p.per100.f) };
-  const unit = h('select', {}, h('option', { value: 'g' }, 'gram'), h('option', { value: 'ml' }, 'milliliter'));
-  unit.value = p.unit;
+  const f = { name: text(p.name), brand: text(p.brand), serving: number(p.serving && L.toShown(p, p.serving)), kcal: number(p.per100.kcal), p: number(p.per100.p), c: number(p.per100.c), f: number(p.per100.f) };
+  const kind = h('select', { onchange: labels }, h('option', { value: 'g' }, 'Eten, in gram'), h('option', { value: 'cl' }, 'Drank, in cl'), h('option', { value: 'ml' }, 'Eten, in ml (saus, olie)'));
+  kind.value = L.shownUnit(p);
+  const servingLabel = h('span');
+  const per = h('p', { class: 'muted sub' });
+  function labels() {
+    servingLabel.textContent = `Portie in ${kind.value} (mag leeg)`;
+    per.textContent = `Neem de kolom per 100 ${kind.value === 'g' ? 'g' : 'ml'} van het etiket.`;
+  }
+  labels();
   const err = h('p', { class: 'error', role: 'alert' });
   let confirmed = false;
   const submit = (e) => {
     e.preventDefault();
     const per100 = Object.fromEntries(L.KEYS.map((k) => [k, L.parseNum(f[k].value)]));
     const servingRaw = f.serving.value.trim();
-    const serving = L.parseNum(servingRaw);
+    const drink = kind.value === 'cl';
+    const shown = L.parseNum(servingRaw);
+    const serving = shown && L.fromShown({ drink }, shown);
     const bad = [!f.name.value.trim() && f.name, ...L.KEYS.map((k) => per100[k] === null && f[k]), servingRaw && !serving && f.serving].filter(Boolean);
     for (const el of Object.values(f)) el.setAttribute('aria-invalid', bad.includes(el));
     if (bad.length) { err.textContent = 'Vul de naam en de vier waarden in. Staat er 0 op het etiket, vul dan 0 in.'; bad[0].focus(); return; }
-    if (L.looksWrong(per100) && !confirmed) {
+    if (L.looksWrong(per100, drink) && !confirmed) {
       confirmed = true;
       err.textContent = 'De calorieën passen niet goed bij de macro’s. Kijk na of je kcal nam (niet kJ) en de kolom per 100. Klopt het toch, tik dan opnieuw.';
       return;
     }
-    const next = { ...p, name: f.name.value.trim(), brand: f.brand.value.trim(), unit: unit.value, serving, per100, source: 'eigen', lastUsed: Date.now() };
+    const next = { ...p, name: f.name.value.trim(), brand: f.brand.value.trim(), unit: kind.value === 'g' ? 'g' : 'ml', drink, serving, per100, source: 'eigen', lastUsed: Date.now() };
+    if (drink !== !!p.drink) next.lastAmount = null; // een oude hoeveelheid in gram past niet bij cl
     guard(async () => {
       await S.write({ put: { products: [next] } });
       openAmount({ product: next, meal });
@@ -383,8 +450,8 @@ function openForm({ product, code, meal, note }) {
   };
   sheet(product ? 'Waarden aanpassen' : 'Product invullen', note && h('p', { class: 'warn' }, note),
     h('form', { onsubmit: submit }, field('Naam', f.name), field('Merk (mag leeg)', f.brand),
-      h('div', { class: 'grid2' }, field('Waarden per 100', unit), field('Portie (mag leeg)', f.serving),
-        field('Calorieën (kcal)', f.kcal), field('Eiwitten (g)', f.p), field('Koolhydraten (g)', f.c), field('Vetten (g)', f.f)),
+      h('div', { class: 'grid2' }, field('Soort', kind), h('label', { class: 'field' }, servingLabel, f.serving)), per,
+      h('div', { class: 'grid2' }, field('Calorieën (kcal)', f.kcal), field('Eiwitten (g)', f.p), field('Koolhydraten (g)', f.c), field('Vetten (g)', f.f)),
       err, h('div', { class: 'btns' }, h('button', { class: 'btn primary' }, 'Bewaren en verder'))));
 }
 
@@ -392,12 +459,12 @@ function openForm({ product, code, meal, note }) {
 function openSaveTemplate(meal, list) {
   const name = h('input', { value: '', placeholder: `Bv. ${meal.name} werkdag`, maxlength: 60 });
   const err = h('p', { class: 'error', role: 'alert' });
-  sheet('Bewaren als vaste maaltijd', h('p', { class: 'muted' }, list.map((e) => `${e.name} (${n1(e.amount)} ${e.unit})`).join(', ')),
+  sheet('Bewaren als vaste maaltijd', h('p', { class: 'muted' }, list.map((e) => `${e.name} (${fmtAmount(e)})`).join(', ')),
     h('form', { onsubmit: (e) => {
       e.preventDefault();
       if (!name.value.trim()) { err.textContent = 'Geef de maaltijd een naam.'; name.focus(); return; }
       guard(async () => {
-        const items = list.map(({ code, name: n, brand, unit, per100, amount }) => ({ code, name: n, brand, unit, per100, amount }));
+        const items = list.map(({ code, name: n, brand, unit, drink, per100, amount }) => ({ code, name: n, brand, unit, drink, per100, amount }));
         await S.write({ put: { templates: [{ id: uid(), name: name.value.trim(), items }] } });
         closeSheet();
         toast('Vaste maaltijd bewaard');
@@ -405,7 +472,7 @@ function openSaveTemplate(meal, list) {
     } }, field('Naam', name), err, h('div', { class: 'btns' }, h('button', { class: 'btn primary' }, 'Bewaren'))));
 }
 function openTemplate(t, meal) {
-  sheet(t.name, h('ul', { class: 'list' }, t.items.map((i) => h('li', {}, h('span', { class: 'item' }, h('span', { class: 'grow name' }, i.name), h('span', { class: 'num muted' }, `${n1(i.amount)} ${i.unit}`))))),
+  sheet(t.name, h('ul', { class: 'list' }, t.items.map((i) => h('li', {}, h('span', { class: 'item' }, h('span', { class: 'grow name' }, i.name), h('span', { class: 'num muted' }, fmtAmount(i)))))),
     h('div', { class: 'facts' }, facts(L.sumMacros(t.items))),
     h('div', { class: 'btns' },
       btn('Verwijderen', () => guard(async () => {
@@ -452,7 +519,7 @@ function weekChart(days, goal) {
       const label = `${fmtDate(d.date, { weekday: 'long', day: 'numeric', month: 'long' })}: ${d.logged ? `${n0(d.total.kcal)} kcal` : 'niets gelogd'}`;
       const open = () => { date = d.date; tab = 'dag'; render(); scrollTo(0, 0); };
       return [
-        d.total.kcal > 0 && h('path', { fill: 'var(--kcal)', d: `M${x} ${base}V${t + r}Q${x} ${t} ${x + r} ${t}H${x + bw - r}Q${x + bw} ${t} ${x + bw} ${t + r}V${base}Z` }),
+        d.total.kcal > 0 && h('path', { fill: 'var(--staaf)', d: `M${x} ${base}V${t + r}Q${x} ${t} ${x + r} ${t}H${x + bw - r}Q${x + bw} ${t} ${x + bw} ${t + r}V${base}Z` }),
         d.logged && h('text', { class: 'val', x: x + bw / 2, y: t - 6, 'text-anchor': 'middle' }, n0(d.total.kcal)),
         h('text', { x: x + bw / 2, y: H - 8, 'text-anchor': 'middle' }, fmtDate(d.date, { weekday: 'short' })),
         h('rect', { class: 'hit', x: i * step, y: 0, width: step, height: H, tabindex: 0, role: 'button', 'aria-label': label, onclick: open, onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } } }, h('title', {}, label)),
@@ -481,7 +548,7 @@ function openGoals() {
   note, err, h('div', { class: 'btns' }, h('button', { class: 'btn primary' }, 'Bewaren'))));
 }
 async function exportBackup() {
-  const data = { app: 'macrotracker', version: 1, exported: new Date().toISOString(), goals: S.goals(),
+  const data = { app: 'macrotracker', version: 1, exported: new Date().toISOString(), goals: S.goals(), colors: S.colors(),
     entries: [...state.entries.values()], products: [...state.products.values()], templates: [...state.templates.values()] };
   const file = new File([JSON.stringify(data)], `macrotracker-${L.isoDate()}.json`, { type: 'application/json' });
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
@@ -500,10 +567,10 @@ async function importBackup(e) {
   sheet('Back-up terugzetten',
     h('p', {}, `${b.entries.length} gelogde items, ${b.products.length} producten en ${b.templates.length} vaste maaltijden.`),
     b.skipped > 0 && h('p', { class: 'warn' }, `${b.skipped === 1 ? '1 regel is' : `${b.skipped} regels zijn`} onleesbaar en ${b.skipped === 1 ? 'wordt' : 'worden'} overgeslagen.`),
-    h('p', { class: 'muted sub' }, 'Wat al op dit toestel staat, blijft staan. Items die in beide zitten, krijgen de versie uit de back-up, net als je doelen.'),
+    h('p', { class: 'muted sub' }, 'Wat al op dit toestel staat, blijft staan. Items die in beide zitten, krijgen de versie uit de back-up, net als je doelen en kleuren.'),
     h('div', { class: 'btns' }, btn('Annuleren', closeSheet), btn('Terugzetten', () => guard(async () => {
-      await S.write({ put: { entries: b.entries, products: b.products, templates: b.templates, settings: b.goals ? [{ key: 'goals', value: b.goals }] : [] } });
-      closeSheet(); render(); toast('Back-up teruggezet');
+      await S.write({ put: { entries: b.entries, products: b.products, templates: b.templates, settings: ['goals', 'colors'].filter((k) => b[k]).map((k) => ({ key: k, value: b[k] })) } });
+      applyColors(S.colors()); closeSheet(); render(); toast('Back-up teruggezet');
     }), 'primary')));
 }
 function viewMore() {
@@ -513,6 +580,7 @@ function viewMore() {
     h('section', { class: 'card' }, h('h2', {}, 'Dagdoelen'),
       h('p', { class: 'muted' }, g ? `${n0(g.kcal)} kcal · ${n0(g.p)} g eiwit · ${n0(g.c)} g koolhydraten · ${n0(g.f)} g vet` : 'Nog niet ingesteld.'),
       h('div', { class: 'btns' }, btn(g ? 'Aanpassen' : 'Doelen instellen', openGoals))),
+    colorCard(),
     h('section', { class: 'card' }, h('h2', {}, 'Back-up'),
       h('p', { class: 'muted' }, 'Je gegevens staan enkel op dit toestel. Wis je de browsergegevens of verwijder je de app, dan zijn ze weg. Maak dus af en toe een back-up.'),
       h('div', { class: 'btns' }, btn('Back-up maken', () => guard(exportBackup)),
@@ -537,6 +605,7 @@ document.addEventListener('visibilitychange', async () => {
 });
 try {
   await S.init();
+  applyColors(S.colors());
   render();
 } catch (e) {
   console.error(e);

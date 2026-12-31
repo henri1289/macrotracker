@@ -1,12 +1,16 @@
 // Zuivere rekenlogica: geen DOM, geen netwerk, dus apart te testen (zie tests/).
+import { geldig as validColors } from './kleur.js';
+
 export const KEYS = ['kcal', 'p', 'c', 'f'];
 export const MEALS = [
   { id: 'ontbijt', name: 'Ontbijt' },
   { id: 'lunch', name: 'Lunch' },
   { id: 'avondeten', name: 'Avondeten' },
-  { id: 'snacks', name: 'Snacks' },
+  { id: 'dranken', name: 'Dranken' },
 ];
-const MEAL_IDS = MEALS.map((m) => m.id);
+/** Vroeger was er een vak Snacks. Wat daarin staat, blijft zichtbaar; nieuw toevoegen kan er niet meer. */
+export const OLD_MEAL = { id: 'snacks', name: 'Snacks' };
+const MEAL_IDS = [...MEALS, OLD_MEAL].map((m) => m.id);
 
 /** Leest "12,5", "12.5" of een getal. Geeft null bij leeg, ongeldig of negatief. */
 export function parseNum(value) {
@@ -76,27 +80,79 @@ const cleanBrand = (b) =>
     .map((x) => String(x).replace(/^[a-z]{2}:/, '').trim())
     .filter(Boolean)[0] ?? '';
 
+// Melk staat in de databank bij zuivel en niet altijd bij dranken.
+const DRINK_TAGS = new Set(['en:beverages', 'en:milks', 'en:buttermilks', 'en:dairy-drinks', 'en:fermented-milk-drinks', 'en:milk-substitutes', 'en:plant-based-milk-alternatives']);
+const DRY = /powder|instant|ground-coffee|coffee-beans|coffee-capsules|coffee-pods|tea-bags|dehydrated|dried|condensed|cream|yogurt/;
+/** Is het een drank? De categorie beslist; zonder categorie telt de inhoud in ml, cl of liter. */
+export function isDrink(o) {
+  const tags = Array.isArray(o.categories_tags) ? o.categories_tags : [];
+  const liquid = packOf(o).unit === 'ml';
+  if (!tags.length) return liquid;
+  if (!tags.some((t) => DRINK_TAGS.has(t))) return false;
+  return liquid || !tags.some((t) => DRY.test(t));
+}
+const LIQUID = { ml: 1, cl: 10, dl: 100, l: 1000 };
+/** Inhoud van de verpakking, in g of ml. */
+function packOf(o) {
+  const size = num(o.product_quantity);
+  if (size > 0 && ['g', 'ml'].includes(o.product_quantity_unit)) return { size, unit: o.product_quantity_unit };
+  const m = /^\s*(\d+(?:[.,]\d+)?)\s*(ml|cl|dl|l)\b/i.exec(o.quantity ?? '');
+  if (m) return { size: Math.round(Number(m[1].replace(',', '.')) * LIQUID[m[2].toLowerCase()]), unit: 'ml' };
+  return { size: null, unit: o.serving_quantity_unit === 'ml' ? 'ml' : 'g' };
+}
+/** Op bronwater staan vaak geen voedingswaarden: dat is 0, niet onbekend. */
+function isPlainWater(o, per100) {
+  const tags = Array.isArray(o.categories_tags) ? o.categories_tags : [];
+  return KEYS.every((k) => per100[k] === null) && tags.some((t) => ['en:waters', 'en:spring-waters', 'en:mineral-waters'].includes(t))
+    && !tags.some((t) => /flavou?red|sweetened-beverages|sodas/.test(t) && !t.includes('unsweetened'));
+}
+
+/** Dranken tonen we in cl; bewaard wordt alles in g of ml. */
+export const shownUnit = (x) => (x.drink ? 'cl' : x.unit);
+export const toShown = (x, amount) => (x.drink ? amount / 10 : amount);
+export const fromShown = (x, value) => (x.drink ? value * 10 : value);
+
+/** Een drank gaat naar Dranken, eten nooit. */
+export function mealFor(product, meal, now = new Date()) {
+  if (product.drink) return 'dranken';
+  return meal === 'dranken' ? mealForTime(now) : meal;
+}
+export function defaultAmount(p) {
+  if (p.lastAmount) return p.lastAmount;
+  if (!p.drink) return p.serving ?? 100;
+  if (p.pack && p.pack <= 500) return p.pack; // blikje of flesje
+  return p.serving ?? 250;
+}
+
 /** Zet een Open Food Facts-product (barcode of zoekresultaat) om naar ons formaat. */
 export function productFromOff(o) {
   const serving = num(o.serving_quantity);
-  const unit = [o.product_quantity_unit, o.serving_quantity_unit].includes('ml') ? 'ml' : 'g';
+  const drink = isDrink(o);
+  const pack = packOf(o);
+  const per100 = per100FromOff(o.nutriments ?? {});
+  // Bij dranken is 100 ml meestal de etiketkolom en 1 liter de fles, geen portie.
+  const usable = serving > 0 && (!drink || (serving !== 100 && serving <= 500));
   return {
     code: String(o.code),
     name: String(o.product_name_nl || o.product_name || o.product_name_fr || '').trim(),
     brand: cleanBrand(o.brands),
-    unit,
-    serving: serving > 0 ? serving : null,
-    per100: per100FromOff(o.nutriments ?? {}),
+    unit: drink || pack.unit === 'ml' || o.serving_quantity_unit === 'ml' ? 'ml' : 'g',
+    drink,
+    pack: pack.size,
+    serving: usable ? serving : null,
+    per100: isPlainWater(o, per100) ? { kcal: 0, p: 0, c: 0, f: 0 } : per100,
     source: 'off',
   };
 }
 
 /** Open Food Facts wordt door vrijwilligers ingevuld: signaleer waarden die niet kunnen kloppen. */
-export function looksWrong(per100) {
+export function looksWrong(per100, drink = false) {
   if (!isComplete(per100)) return false;
   const { kcal, p, c, f } = per100;
   if (p + c + f > 105 || kcal > 905) return true;
   const expected = 4 * p + 4 * c + 9 * f;
+  // Alcohol levert calorieën zonder macro's, dus bij dranken is méér kcal normaal (sterkedrank tot zo'n 350).
+  if (drink && kcal >= expected) return kcal > 350;
   const diff = Math.abs(expected - kcal);
   return diff > 40 && diff > 0.3 * Math.max(expected, kcal);
 }
@@ -120,9 +176,8 @@ export function addDays(iso, n) {
 export function mealForTime(d = new Date()) {
   const h = d.getHours() + d.getMinutes() / 60;
   if (h >= 4 && h < 11) return 'ontbijt';
-  if (h >= 11 && h < 15) return 'lunch';
-  if (h >= 17 && h < 22) return 'avondeten';
-  return 'snacks';
+  if (h >= 11 && h < 16) return 'lunch';
+  return 'avondeten';
 }
 
 export function weekSummary(entries, endIso) {
@@ -146,7 +201,8 @@ function cleanItem(x) {
   const per100 = {};
   for (const k of KEYS) per100[k] = num(x?.per100?.[k]);
   if (!isComplete(per100) || !str(x.name) || !str(x.code)) return null;
-  return { code: str(x.code), name: str(x.name), brand: str(x.brand), unit: x.unit === 'ml' ? 'ml' : 'g', per100 };
+  const drink = typeof x.drink === 'boolean' ? { drink: x.drink } : {};
+  return { code: str(x.code), name: str(x.name), brand: str(x.brand), unit: x.unit === 'ml' || x.drink === true ? 'ml' : 'g', ...drink, per100 };
 }
 function cleanPortion(x) {
   const item = cleanItem(x);
@@ -168,7 +224,7 @@ export function readBackup(data) {
   const products = pick(data.products, (x) => {
     const p = cleanItem(x);
     return p && {
-      ...p, serving: num(x.serving) || null, source: x.source === 'off' ? 'off' : 'eigen',
+      ...p, serving: num(x.serving) || null, pack: num(x.pack) || null, source: x.source === 'off' ? 'off' : 'eigen',
       lastUsed: num(x.lastUsed) ?? 0, lastAmount: num(x.lastAmount) || null,
     };
   });
@@ -181,5 +237,6 @@ export function readBackup(data) {
     goals = Object.fromEntries(KEYS.map((k) => [k, num(data.goals[k])]));
     if (!KEYS.every((k) => goals[k] > 0)) goals = null;
   }
-  return { entries, products, templates, goals, skipped };
+  const colors = validColors(data.colors) ? { hoofd: data.colors.hoofd, tweede: data.colors.tweede } : null;
+  return { entries, products, templates, goals, colors, skipped };
 }

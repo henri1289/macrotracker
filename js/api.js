@@ -1,7 +1,7 @@
 import { productFromOff } from './logic.js';
 
 // Open Food Facts: gratis, zonder sleutel. Enkel de barcode of zoekterm wordt verstuurd.
-const FIELDS = 'code,product_name,product_name_nl,product_name_fr,brands,nutriments,serving_quantity,serving_quantity_unit,product_quantity_unit';
+const FIELDS = 'code,product_name,product_name_nl,product_name_fr,brands,nutriments,serving_quantity,serving_quantity_unit,product_quantity,product_quantity_unit,quantity,categories_tags';
 
 async function getJson(url) {
   const ctrl = new AbortController();

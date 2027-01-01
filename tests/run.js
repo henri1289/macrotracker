@@ -3,6 +3,8 @@ import * as L from '../js/logic.js';
 import { THEMAS, thema, contrast } from '../js/kleur.js';
 import { calcNeeds, profileErrors, cleanProfile } from '../js/behoefte.js';
 import { buildQueries, rankHits, searchWords } from '../js/zoek.js';
+import { BASICS, searchBasics, splitCount } from '../js/basis.js';
+import { fold } from '../js/zoek.js';
 import { decode } from '../js/scanner.js';
 import { drawEan } from './ean.js';
 
@@ -130,6 +132,25 @@ test('zoeken: beste match eerst, dubbels en rommel weg', () => {
 });
 test('zoeken: typfout telt mee, Belgisch product gaat voor', () => {
   eq([rankHits([hit('1', 'Nutella', 'Ferrero')], 'nutela', 9).length, rankHits([hit('3017620422003', 'Choco', 'x'), hit('5400117585899', 'Choco', 'y')], 'choco', 9)[0].code], [1, '5400117585899']);
+});
+const names = (t) => searchBasics(t, fold).items.map((b) => b.name);
+test('stuks: banaan is 1 stuk van 120 g en 107 kcal', () => {
+  const [b] = searchBasics('banaan', fold).items;
+  eq([b.name, L.defaultAmount(b), L.toShown(b, 120), L.fromShown(b, 2), Math.round(L.macrosFor(b.per100, L.defaultAmount(b)).kcal), L.pieceLabel(b, 1), L.pieceLabel(b, 2)], ['Banaan', 120, 1, 240, 107, 'stuk', 'stuks']);
+});
+test('stuks: meervoud, aantal vooraan, geen rommel', () => {
+  eq([names('bananen'), splitCount('2 bananen'), splitCount('halve avocado'), splitCount('7 up').rest, names('eieren'), names('boterham'), names('b'), names('pindakaas'), names('appel')[0]],
+    [['Banaan'], { count: 2, rest: 'bananen' }, { count: 0.5, rest: 'avocado' }, 'up', ['Ei'], ['Wit brood', 'Volkoren brood'], [], [], 'Appel']);
+});
+test('stuks: ingebouwde waarden zijn volledig en geloofwaardig', () => eq(BASICS.filter((b) => !L.isComplete(b.per100) || L.looksWrong(b.per100) || !(b.piece > 0)).map((b) => b.name), []));
+test('stuks: uit de portie op de verpakking, niet bij "1 portion" of drank', () => {
+  const p = (o) => L.productFromOff({ code: '1', serving_quantity: 25, ...o }).piece ?? null;
+  eq([p({ serving_size: '2 biscuits (25 g)' }), p({ serving_size: '1 portion (25 g)' }), p({ serving_size: '25 g' }), p({ serving_size: '1 piece', categories_tags: ['en:beverages'] }), p({ categories_tags: ['en:fruits', 'en:bananas'] }), p({ categories_tags: ['en:bananas', 'en:dried-bananas'] })], [12.5, null, null, null, 120, null]);
+});
+test('stuks: gewone producten blijven in gram', () => eq([L.toShown({ unit: 'g' }, 80), L.toShown({ drink: true }, 330), L.defaultAmount({ unit: 'g', serving: 30 })], [80, 33, 30]));
+test('stuks: back-up bewaart het stuksgewicht', () => {
+  const r = L.readBackup({ app: 'macrotracker', entries: [entry({ piece: 120, pieceName: 'stuk', byPiece: true })] }).entries[0];
+  eq([r.piece, r.pieceName, r.byPiece, 'piece' in L.readBackup({ app: 'macrotracker', entries: [entry()] }).entries[0]], [120, 'stuk', true, false]);
 });
 for (const code of ['5400117585899', '3017620422003', '96385074']) {
   test(`scanner leest ${code}`, async () => {

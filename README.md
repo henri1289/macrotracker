@@ -2,7 +2,7 @@
 
 Scan de barcode van een product, voeg het toe aan een maaltijd en zie je calorieën, eiwitten, koolhydraten en vetten per dag en per week. Een webapp in het Nederlands, zonder account, voor iPhone en Android.
 
-Dranken worden bij het scannen herkend en in cl gelogd. Onder Instellingen stel je zelf de kleuren samen en laat je je dagdoelen berekenen op basis van gewicht, grootte, leeftijd en sport (Mifflin-St Jeor en MET-waarden).
+Dranken worden bij het scannen herkend en in cl gelogd. Gewoon eten zoals een banaan, een ei of een boterham log je per stuk. Onder Instellingen stel je zelf de kleuren samen en laat je je dagdoelen berekenen op basis van gewicht, grootte, leeftijd en sport (Mifflin-St Jeor en MET-waarden).
 
 ## Op GitHub zetten
 
@@ -28,4 +28,5 @@ De app staat dan op `http://localhost:8123/`, de tests op `http://localhost:8123
 ## Bronnen
 
 - Productgegevens: [Open Food Facts](https://world.openfoodfacts.org), licentie ODbL. Vrijwilligers vullen ze in, dus controleer bij twijfel het etiket.
+- Gewoon eten per stuk (`js/basis.js`): [USDA FoodData Central](https://fdc.nal.usda.gov), afgerond.
 - Barcodelezer: [zxing-wasm](https://github.com/Sec-ant/zxing-wasm) 3.1.9, MIT-licentie, meegeleverd in `vendor/zxing`.

@@ -1,6 +1,7 @@
 // Zuivere rekenlogica: geen DOM, geen netwerk, dus apart te testen (zie tests/).
 import { geldig as validColors } from './kleur.js';
 import { cleanProfile } from './behoefte.js';
+import { pieceOf } from './basis.js';
 
 export const KEYS = ['kcal', 'p', 'c', 'f'];
 export const MEALS = [
@@ -108,10 +109,16 @@ function isPlainWater(o, per100) {
     && !tags.some((t) => /flavou?red|sweetened-beverages|sodas/.test(t) && !t.includes('unsweetened'));
 }
 
-/** Dranken tonen we in cl; bewaard wordt alles in g of ml. */
+/** Dranken tonen we in cl, sommig eten in stuks; bewaard wordt alles in g of ml. */
+const inPieces = (x) => x.byPiece === true && x.piece > 0;
+const perShown = (x) => (inPieces(x) ? x.piece : x.drink ? 10 : 1);
 export const shownUnit = (x) => (x.drink ? 'cl' : x.unit);
-export const toShown = (x, amount) => (x.drink ? amount / 10 : amount);
-export const fromShown = (x, value) => (x.drink ? value * 10 : value);
+export const toShown = (x, amount) => amount / perShown(x);
+export const fromShown = (x, value) => value * perShown(x);
+export function pieceLabel(x, count) {
+  const name = x.pieceName || 'stuk';
+  return count > 1 ? `${name}s` : name;
+}
 
 /** Een drank gaat naar Dranken, eten nooit. */
 export function mealFor(product, meal, now = new Date()) {
@@ -120,6 +127,7 @@ export function mealFor(product, meal, now = new Date()) {
 }
 export function defaultAmount(p) {
   if (p.lastAmount) return p.lastAmount;
+  if (inPieces(p)) return p.piece;
   if (!p.drink) return p.serving ?? 100;
   if (p.pack && p.pack <= 500) return p.pack; // blikje of flesje
   return p.serving ?? 250;
@@ -133,6 +141,7 @@ export function productFromOff(o) {
   const per100 = per100FromOff(o.nutriments ?? {});
   // Bij dranken is 100 ml meestal de etiketkolom en 1 liter de fles, geen portie.
   const usable = serving > 0 && (!drink || (serving !== 100 && serving <= 500));
+  const piece = drink ? null : pieceOf(o, serving);
   return {
     code: String(o.code),
     name: String(o.product_name_nl || o.product_name || o.product_name_fr || '').trim(),
@@ -140,6 +149,7 @@ export function productFromOff(o) {
     unit: drink || pack.unit === 'ml' || o.serving_quantity_unit === 'ml' ? 'ml' : 'g',
     drink,
     pack: pack.size,
+    ...(piece ? { piece, pieceName: 'stuk', byPiece: true } : {}),
     serving: usable ? serving : null,
     per100: isPlainWater(o, per100) ? { kcal: 0, p: 0, c: 0, f: 0 } : per100,
     source: 'off',
@@ -203,7 +213,9 @@ function cleanItem(x) {
   for (const k of KEYS) per100[k] = num(x?.per100?.[k]);
   if (!isComplete(per100) || !str(x.name) || !str(x.code)) return null;
   const drink = typeof x.drink === 'boolean' ? { drink: x.drink } : {};
-  return { code: str(x.code), name: str(x.name), brand: str(x.brand), unit: x.unit === 'ml' || x.drink === true ? 'ml' : 'g', ...drink, per100 };
+  const grams = num(x.piece);
+  const piece = grams > 0 ? { piece: grams, pieceName: str(x.pieceName, 20) || 'stuk', byPiece: x.byPiece === true } : {};
+  return { ...piece, code: str(x.code), name: str(x.name), brand: str(x.brand), unit: x.unit === 'ml' || x.drink === true ? 'ml' : 'g', ...drink, per100 };
 }
 function cleanPortion(x) {
   const item = cleanItem(x);

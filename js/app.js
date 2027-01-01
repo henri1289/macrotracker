@@ -3,6 +3,8 @@ import * as S from './store.js';
 import * as api from './api.js';
 import { STANDAARD, THEMAS, geldig, thema } from './kleur.js';
 import * as N from './behoefte.js';
+import { searchBasics } from './basis.js';
+import { fold } from './zoek.js';
 import { startCamera, decodeFile } from './scanner.js';
 
 const { state } = S;
@@ -62,8 +64,14 @@ async function guard(fn) {
   }
 }
 
-/** "33 cl", "200 g": dranken in cl. */
-const fmtAmount = (x) => `${n1(L.toShown(x, x.amount))} ${L.shownUnit(x)}`;
+const nf2 = new Intl.NumberFormat('nl-BE', { maximumFractionDigits: 2 });
+/** "33 cl", "200 g", "2 stuks (240 g)". */
+function fmtAmount(x) {
+  const v = L.toShown(x, x.amount);
+  return x.byPiece && x.piece ? `${nf2.format(v)} ${L.pieceLabel(x, v)} (${n0(x.amount)} ${x.unit})` : `${n1(v)} ${L.shownUnit(x)}`;
+}
+/** Wat we van een product bewaren bij een gelogd item of vaste maaltijd. */
+const portion = ({ code, name, brand, unit, drink, piece, pieceName, byPiece, per100, amount }) => ({ code, name, brand, unit, drink, piece, pieceName, byPiece, per100, amount });
 
 /* ---------- kleuren ---------- */
 const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -196,7 +204,7 @@ function itemBtn(name, sub, right, onclick) {
 async function addPortions(items, meal, day = date) {
   const now = Date.now();
   const entries = items.map((x, i) => ({
-    id: uid(), date: day, meal, ts: now + i, code: x.code, name: x.name, brand: x.brand, unit: x.unit, drink: x.drink, per100: x.per100, amount: x.amount,
+    id: uid(), date: day, meal, ts: now + i, ...portion(x),
   }));
   await S.write({ put: { entries } });
   render();
@@ -207,8 +215,24 @@ async function addPortions(items, meal, day = date) {
 }
 const recentProducts = () => [...state.products.values()].sort((a, b) => (b.lastUsed || 0) - (a.lastUsed || 0));
 
+function kcalText(p) {
+  if (!L.isComplete(p.per100)) return 'waarden onvolledig';
+  if (p.byPiece && p.piece) return `1 ${L.pieceLabel(p, 1)} ≈ ${n1(p.piece)} ${p.unit} · ${n0((p.per100.kcal * p.piece) / 100)} kcal`;
+  return `${n0(p.per100.kcal)} kcal / 100 ${p.unit}`;
+}
+/** Gewoon eten uit de ingebouwde lijst: in stuks, ook zonder internet. */
+function basicRow(b, count, meal) {
+  const amount = b.piece * count;
+  b = { ...b, byPiece: true };
+  return h('li', {}, itemBtn(b.name, kcalText(b), null, () => openAmount({ product: { ...b, lastAmount: amount }, meal })),
+    iconBtn('plus', `${nf2.format(count)} ${L.pieceLabel(b, count)} ${b.name} meteen toevoegen`, () => guard(async () => {
+      await S.write({ put: { products: [{ ...b, lastUsed: Date.now(), lastAmount: amount }] } });
+      await addPortions([{ ...b, amount }], L.mealFor(b, meal));
+      closeSheet();
+    }), 'add'));
+}
 function productRow(p, meal) {
-  const sub = [p.brand, L.isComplete(p.per100) ? `${n0(p.per100.kcal)} kcal / 100 ${p.unit}` : 'waarden onvolledig'].filter(Boolean).join(' · ');
+  const sub = [p.brand, kcalText(p)].filter(Boolean).join(' · ');
   return h('li', {}, itemBtn(p.name, sub, null, () => choose(p, meal)),
     p.lastAmount && iconBtn('plus', `${p.name}: ${fmtAmount({ ...p, amount: p.lastAmount })} meteen toevoegen`, () => guard(async () => {
       await addPortions([{ ...p, amount: p.lastAmount }], L.mealFor(p, meal));
@@ -237,11 +261,13 @@ function openAdd(meal) {
     clearTimeout(timer);
     const term = input.value.trim();
     const own = matches().slice(0, term ? 5 : 20);
+    const basics = term ? searchBasics(term, fold) : { items: [] };
     const templates = term ? [] : [...state.templates.values()].sort((a, b) => a.name.localeCompare(b.name));
     box.replaceChildren(...[
       section('Vaste maaltijden', templates.map((t) => h('li', {}, itemBtn(t.name, t.items.map((i) => i.name).join(', '), `${n0(L.sumMacros(t.items).kcal)} kcal`, () => openTemplate(t, meal)),
         iconBtn('plus', `${t.name} meteen toevoegen`, () => guard(async () => { await addPortions(t.items, meal); closeSheet(); }), 'add')))),
       section(term ? 'Jouw producten' : 'Recent', own.map((p) => productRow(p, meal))),
+      section(basics.count !== 1 ? `Per stuk, ${nf2.format(basics.count)}×` : 'Per stuk', basics.items.filter((b) => !state.products.has(b.code) || basics.count !== 1).map((b) => basicRow(state.products.get(b.code)?.piece ? state.products.get(b.code) : b, basics.count, meal))),
       !term && !own.length && !templates.length && h('p', { class: 'muted sub' }, 'Hier komen je recente producten.'),
       found,
     ].flat().filter(Boolean));
@@ -280,9 +306,8 @@ function openAdd(meal) {
 }
 function suggestionRow(p, meal) {
   const pic = h('span', { class: 'thumb' }, p.thumb && h('img', { src: p.thumb, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onerror: (e) => e.target.remove() }));
-  const kcal = L.isComplete(p.per100) ? `${n0(p.per100.kcal)} kcal / 100 ${p.unit}` : 'waarden onvolledig';
   return h('li', {}, h('button', { type: 'button', class: 'item', onclick: () => choose(p, meal) }, pic,
-    h('span', { class: 'grow' }, h('span', { class: 'name' }, p.name), h('span', { class: 'muted' }, [p.brand, p.size, kcal].filter(Boolean).join(' · ')))));
+    h('span', { class: 'grow' }, h('span', { class: 'name' }, p.name), h('span', { class: 'muted' }, [p.brand, p.size, kcalText(p)].filter(Boolean).join(' · ')))));
 }
 
 /** Een gekozen product: eigen producten direct, zoekresultaten eerst volledig ophalen (portie, ml). */
@@ -381,43 +406,63 @@ function mealSelect(value) {
 }
 /** Nieuw item (product + meal) of bestaand item (entry). */
 function openAmount({ product, meal, entry }) {
-  const x = entry ?? product;
-  const known = state.products.get(x.code);
+  const known = state.products.get((entry ?? product).code);
+  const x = { ...(entry ?? product) };
+  if (!x.piece && known?.piece && !x.drink) Object.assign(x, { piece: known.piece, pieceName: known.pieceName, byPiece: false });
   const day = entry?.date ?? date;
   const serving = (known ?? product)?.serving;
   const unit = L.shownUnit(x);
   const pack = x.drink ? (known ?? product)?.pack : null;
-  const amount = h('input', { class: 'big', inputmode: 'decimal', value: inputNum(L.toShown(x, entry?.amount ?? L.defaultAmount(product))), oninput: update, onfocus: (e) => e.target.select() });
+  const amount = h('input', { class: 'big', inputmode: 'decimal', value: inputNum(L.toShown(x, entry?.amount ?? L.defaultAmount(x))), oninput: update, onfocus: (e) => e.target.select() });
   const sel = mealSelect(entry?.meal ?? L.mealFor(product, meal));
   const out = h('div', { class: 'facts', 'aria-live': 'polite' });
   const err = h('p', { class: 'error', role: 'alert' });
   const set = (v) => () => { amount.value = inputNum(v); update(); };
+  const label = h('span');
+  const chipBox = h('div', { class: 'chips' });
+  const pieceInfo = x.piece ? h('p', { class: 'muted sub' }) : null;
+  const modes = x.piece ? h('div', { class: 'seg', role: 'group', 'aria-label': 'Rekenen in' }, [[true, `${L.pieceLabel(x, 2)}`], [false, x.unit === 'ml' ? 'ml' : 'gram']].map(([by, text]) =>
+    h('button', { type: 'button', 'data-by': String(by), onclick: () => {
+      if (x.byPiece === by) return;
+      const grams = entered();
+      x.byPiece = by;
+      if (grams !== null) amount.value = inputNum(L.toShown(x, grams));
+      drawMode();
+    } }, text))) : null;
+  function drawMode() {
+    const by = !!(x.piece && x.byPiece);
+    label.textContent = by ? `Aantal ${L.pieceLabel(x, 2)}` : `Hoeveelheid in ${{ cl: 'centiliter (cl)', ml: 'milliliter', g: 'gram' }[unit]}`;
+    modes?.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.by === String(by))));
+    chipBox.replaceChildren(...(by ? [0.5, 1, 2, 3, 4].map((v) => [v, v === 0.5 ? '½' : String(v)]) : [...chips]).map(([v, text]) => h('button', { type: 'button', onclick: set(v) }, text)));
+    update();
+  }
   // De eerste keuze per hoeveelheid wint, zodat een blikje van 33 cl niet dubbel staat.
   const chips = new Map();
-  const chip = (v, label) => { if (v && !chips.has(v)) chips.set(v, `${label}${inputNum(v)} ${unit}`); };
-  if (pack && pack <= 1000) chip(L.toShown(x, pack), 'Hele verpakking ');
-  if (serving) chip(L.toShown(x, serving), 'Portie ');
+  const chip = (v, text) => { if (v && !chips.has(v)) chips.set(v, `${text}${inputNum(v)} ${unit}`); };
+  const plain = { ...x, byPiece: false };
+  if (pack && pack <= 1000) chip(L.toShown(plain, pack), 'Hele verpakking ');
+  if (serving) chip(L.toShown(plain, serving), 'Portie ');
   for (const v of x.drink ? [15, 20, 25, 33, 50] : [50, 100, 150, 200]) chip(v, '');
   const entered = () => { const v = L.parseNum(amount.value); return v === null ? null : L.fromShown(x, v); };
   function update() {
     out.replaceChildren(...facts(L.macrosFor(x.per100, entered() ?? 0)));
+    if (pieceInfo) pieceInfo.textContent = `1 ${L.pieceLabel(x, 1)} weegt ongeveer ${n1(x.piece)} ${x.unit}${x.byPiece && entered() ? `, samen ${n0(entered())} ${x.unit}` : ''}.`;
   }
   const save = () => guard(async () => {
     const v = entered();
     if (!v || v > 10000) { err.textContent = 'Vul een geldige hoeveelheid in.'; amount.setAttribute('aria-invalid', 'true'); return; }
     if (entry) {
-      await S.write({ put: { entries: [{ ...entry, amount: v, meal: sel.value }] } });
+      await S.write({ put: { entries: [{ ...entry, ...portion({ ...x, amount: v }), meal: sel.value }] } });
       render();
     } else {
-      await S.write({ put: { products: [{ ...product, lastUsed: Date.now(), lastAmount: v }] } });
-      await addPortions([{ ...product, amount: v }], sel.value, day);
+      await S.write({ put: { products: [{ ...x, lastUsed: Date.now(), lastAmount: v }] } });
+      await addPortions([{ ...x, amount: v }], sel.value, day);
     }
     closeSheet();
   });
   sheet(x.name, x.brand && h('p', { class: 'muted' }, x.brand),
     h('form', { onsubmit: (e) => { e.preventDefault(); save(); } },
-      h('label', { class: 'field' }, h('span', {}, `Hoeveelheid in ${{ cl: 'centiliter (cl)', ml: 'milliliter', g: 'gram' }[unit]}`), amount),
-      h('div', { class: 'chips' }, [...chips].map(([v, label]) => h('button', { type: 'button', onclick: set(v) }, label))),
+      modes, h('label', { class: 'field' }, label, amount), chipBox, pieceInfo,
       h('label', { class: 'field' }, h('span', {}, 'Maaltijd'), sel), out,
       L.looksWrong(x.per100, x.drink) && h('p', { class: 'warn' }, 'De calorieën en macro’s van dit product passen niet goed bij elkaar. Vergelijk ze even met het etiket.'),
       err,
@@ -430,7 +475,7 @@ function openAmount({ product, meal, entry }) {
           }), 'danger')
           : btn('Aanpassen', () => openForm({ product, meal: sel.value })),
         h('button', { class: 'btn primary' }, entry ? 'Bewaren' : 'Toevoegen'))));
-  update();
+  drawMode();
 }
 
 /* ---------- eigen product ---------- */
@@ -439,15 +484,17 @@ function openForm({ product, code, meal, note }) {
   const p = product ?? { code: code ?? `eigen-${uid()}`, name: '', brand: '', unit: meal === 'dranken' ? 'ml' : 'g', drink: meal === 'dranken', serving: null, per100: {} };
   const text = (v) => h('input', { value: v ?? '', autocomplete: 'off', maxlength: 120 });
   const number = (v) => h('input', { inputmode: 'decimal', autocomplete: 'off', value: inputNum(v) });
-  const f = { name: text(p.name), brand: text(p.brand), serving: number(p.serving && L.toShown(p, p.serving)), kcal: number(p.per100.kcal), p: number(p.per100.p), c: number(p.per100.c), f: number(p.per100.f) };
+  const f = { name: text(p.name), brand: text(p.brand), serving: number(p.serving && L.toShown({ drink: p.drink }, p.serving)), piece: number(p.piece), kcal: number(p.per100.kcal), p: number(p.per100.p), c: number(p.per100.c), f: number(p.per100.f) };
   const kind = h('select', { onchange: labels }, h('option', { value: 'g' }, 'Eten, in gram'), h('option', { value: 'cl' }, 'Drank, in cl'), h('option', { value: 'ml' }, 'Eten, in ml (saus, olie)'));
   kind.value = L.shownUnit(p);
   const servingLabel = h('span');
   const per = h('p', { class: 'muted sub' });
   function labels() {
     servingLabel.textContent = `Portie in ${kind.value} (mag leeg)`;
+    pieceField.hidden = kind.value !== 'g';
     per.textContent = `Neem de kolom per 100 ${kind.value === 'g' ? 'g' : 'ml'} van het etiket.`;
   }
+  const pieceField = h('label', { class: 'field' }, h('span', {}, 'Gewicht van 1 stuk in g (mag leeg)'), f.piece);
   labels();
   const err = h('p', { class: 'error', role: 'alert' });
   let confirmed = false;
@@ -458,7 +505,9 @@ function openForm({ product, code, meal, note }) {
     const drink = kind.value === 'cl';
     const shown = L.parseNum(servingRaw);
     const serving = shown && L.fromShown({ drink }, shown);
-    const bad = [!f.name.value.trim() && f.name, ...L.KEYS.map((k) => per100[k] === null && f[k]), servingRaw && !serving && f.serving].filter(Boolean);
+    const pieceRaw = kind.value === 'g' ? f.piece.value.trim() : '';
+    const piece = L.parseNum(pieceRaw);
+    const bad = [!f.name.value.trim() && f.name, pieceRaw && !piece && f.piece, ...L.KEYS.map((k) => per100[k] === null && f[k]), servingRaw && !serving && f.serving].filter(Boolean);
     for (const el of Object.values(f)) el.setAttribute('aria-invalid', bad.includes(el));
     if (bad.length) { err.textContent = 'Vul de naam en de vier waarden in. Staat er 0 op het etiket, vul dan 0 in.'; bad[0].focus(); return; }
     if (L.looksWrong(per100, drink) && !confirmed) {
@@ -468,6 +517,7 @@ function openForm({ product, code, meal, note }) {
     }
     const next = { ...p, name: f.name.value.trim(), brand: f.brand.value.trim(), unit: kind.value === 'g' ? 'g' : 'ml', drink, serving, per100, source: 'eigen', lastUsed: Date.now() };
     if (drink !== !!p.drink) next.lastAmount = null; // een oude hoeveelheid in gram past niet bij cl
+    if ((piece || null) !== (p.piece || null)) Object.assign(next, { piece: piece || null, pieceName: p.pieceName || 'stuk', byPiece: !!piece, lastAmount: null });
     guard(async () => {
       await S.write({ put: { products: [next] } });
       openAmount({ product: next, meal });
@@ -475,7 +525,7 @@ function openForm({ product, code, meal, note }) {
   };
   sheet(product ? 'Waarden aanpassen' : 'Product invullen', note && h('p', { class: 'warn' }, note),
     h('form', { onsubmit: submit }, field('Naam', f.name), field('Merk (mag leeg)', f.brand),
-      h('div', { class: 'grid2' }, field('Soort', kind), h('label', { class: 'field' }, servingLabel, f.serving)), per,
+      h('div', { class: 'grid2' }, field('Soort', kind), h('label', { class: 'field' }, servingLabel, f.serving)), pieceField, per,
       h('div', { class: 'grid2' }, field('Calorieën (kcal)', f.kcal), field('Eiwitten (g)', f.p), field('Koolhydraten (g)', f.c), field('Vetten (g)', f.f)),
       err, h('div', { class: 'btns' }, h('button', { class: 'btn primary' }, 'Bewaren en verder'))));
 }
@@ -489,7 +539,7 @@ function openSaveTemplate(meal, list) {
       e.preventDefault();
       if (!name.value.trim()) { err.textContent = 'Geef de maaltijd een naam.'; name.focus(); return; }
       guard(async () => {
-        const items = list.map(({ code, name: n, brand, unit, drink, per100, amount }) => ({ code, name: n, brand, unit, drink, per100, amount }));
+        const items = list.map(portion);
         await S.write({ put: { templates: [{ id: uid(), name: name.value.trim(), items }] } });
         closeSheet();
         toast('Vaste maaltijd bewaard');

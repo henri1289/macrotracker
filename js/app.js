@@ -228,38 +228,61 @@ function openAdd(meal) {
     return recentProducts().filter((p) => words.every((w) => `${p.name} ${p.brand}`.toLowerCase().includes(w)));
   };
   let run = 0;
+  let timer;
+  signal.addEventListener('abort', () => clearTimeout(timer));
+  const found = h('div', { 'aria-live': 'polite' });
+  const note = (text, cls = 'muted sub') => found.replaceChildren(h('p', { class: cls }, text));
   function local() {
     run++;
-    const found = matches().slice(0, 20);
-    const templates = input.value.trim() ? [] : [...state.templates.values()].sort((a, b) => a.name.localeCompare(b.name));
+    clearTimeout(timer);
+    const term = input.value.trim();
+    const own = matches().slice(0, term ? 5 : 20);
+    const templates = term ? [] : [...state.templates.values()].sort((a, b) => a.name.localeCompare(b.name));
     box.replaceChildren(...[
       section('Vaste maaltijden', templates.map((t) => h('li', {}, itemBtn(t.name, t.items.map((i) => i.name).join(', '), `${n0(L.sumMacros(t.items).kcal)} kcal`, () => openTemplate(t, meal)),
         iconBtn('plus', `${t.name} meteen toevoegen`, () => guard(async () => { await addPortions(t.items, meal); closeSheet(); }), 'add')))),
-      section(input.value.trim() ? 'Jouw producten' : 'Recent', found.map((p) => productRow(p, meal))),
-      !found.length && !templates.length && h('p', { class: 'muted sub' }, input.value.trim() ? 'Tik op Zoek om in Open Food Facts te zoeken.' : 'Hier komen je recente producten.'),
+      section(term ? 'Jouw producten' : 'Recent', own.map((p) => productRow(p, meal))),
+      !term && !own.length && !templates.length && h('p', { class: 'muted sub' }, 'Hier komen je recente producten.'),
+      found,
     ].flat().filter(Boolean));
+    if (!term) found.replaceChildren();
+    else if (/^[\d\s-]+$/.test(term)) note('Tik op Zoek om deze barcode op te zoeken.');
+    else if (term.length < 3) note('Typ nog een letter voor suggesties.');
+    else {
+      if (!found.querySelector('li')) note('Zoeken…'); // vorige suggesties blijven staan tot de nieuwe er zijn
+      timer = setTimeout(() => suggest(8), 300);
+    }
   }
-  async function online() {
+  async function suggest(limit) {
+    const term = input.value.trim();
+    const mine = ++run;
+    let hits = null;
+    try { hits = await api.searchProducts(term); } catch (e) { console.warn(e); }
+    if (signal.aborted || mine !== run) return;
+    if (!hits) return note('Zoeken lukt nu niet. Controleer je verbinding of vul het product zelf in.', 'error');
+    const known = new Set(matches().slice(0, 5).map((p) => p.code));
+    const fresh = hits.filter((p) => !known.has(p.code));
+    if (!fresh.length) return hits.length ? found.replaceChildren() : note('Niets gevonden. Probeer een ander woord, scan de barcode of vul het zelf in.');
+    found.replaceChildren(...section(limit > 8 ? 'Open Food Facts' : 'Is het dit?', fresh.slice(0, limit).map((p) => suggestionRow(p, meal))),
+      ...(fresh.length > limit ? [btn('Meer tonen', () => suggest(25), 'wide')] : []));
+  }
+  function online() {
     const term = input.value.trim();
     const code = L.normalizeCode(term);
     if (code) return handleCode(code, meal);
     if (term.length < 2) return;
+    clearTimeout(timer);
     input.blur();
-    const mine = ++run;
-    const own = matches().slice(0, 5);
-    box.replaceChildren(h('div', { class: 'spin', role: 'status', 'aria-label': 'Zoeken' }));
-    let hits = null;
-    try { hits = await api.searchProducts(term); } catch (e) { console.warn(e); }
-    if (signal.aborted || mine !== run) return;
-    const known = new Set(own.map((p) => p.code));
-    box.replaceChildren(...[
-      section('Jouw producten', own.map((p) => productRow(p, meal))),
-      hits && section('Open Food Facts', hits.filter((p) => !known.has(p.code)).map((p) => productRow(p, meal))),
-      hits === null && h('p', { class: 'error' }, 'Zoeken lukt nu niet. Controleer je verbinding of vul het product zelf in.'),
-      hits?.length === 0 && h('p', { class: 'muted sub' }, 'Niets gevonden. Probeer een ander woord of vul het zelf in.'),
-    ].flat().filter(Boolean));
+    if (!found.querySelector('li')) note('Zoeken…');
+    suggest(25);
   }
   local();
+}
+function suggestionRow(p, meal) {
+  const pic = h('span', { class: 'thumb' }, p.thumb && h('img', { src: p.thumb, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onerror: (e) => e.target.remove() }));
+  const kcal = L.isComplete(p.per100) ? `${n0(p.per100.kcal)} kcal / 100 ${p.unit}` : 'waarden onvolledig';
+  return h('li', {}, h('button', { type: 'button', class: 'item', onclick: () => choose(p, meal) }, pic,
+    h('span', { class: 'grow' }, h('span', { class: 'name' }, p.name), h('span', { class: 'muted' }, [p.brand, p.size, kcal].filter(Boolean).join(' · ')))));
 }
 
 /** Een gekozen product: eigen producten direct, zoekresultaten eerst volledig ophalen (portie, ml). */
@@ -271,7 +294,8 @@ async function choose(p, meal) {
   try { full = await api.fetchProduct(p.code); } catch (e) { console.warn(e); }
   if (signal.aborted) return;
   const best = full && (L.isComplete(full.per100) || !L.isComplete(p.per100)) ? { ...full, name: full.name || p.name } : p;
-  useProduct(best, meal);
+  const { thumb, size, ...product } = best;
+  useProduct(product, meal);
 }
 function useProduct(p, meal) {
   if (p.name && L.isComplete(p.per100)) openAmount({ product: p, meal });

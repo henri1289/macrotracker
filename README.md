@@ -15,7 +15,7 @@ Er is geen buildstap: wat in de repository staat, is de app.
 
 ## Je gegevens
 
-Alles staat enkel in de browser van je toestel, niet op GitHub. Maak via Instellingen af en toe een back-up. Naar Open Food Facts gaat enkel de barcode of je zoekterm.
+Alles staat enkel in de browser van je toestel, niet op GitHub. Maak via Instellingen af en toe een back-up. Naar Open Food Facts gaat enkel de barcode of je zoekterm, ook terwijl je typt. De fotootjes bij suggesties komen van daar.
 
 ## Lokaal draaien en testen
 

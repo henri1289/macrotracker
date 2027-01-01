@@ -1,4 +1,5 @@
 import { productFromOff } from './logic.js';
+import { buildQueries, rankHits, searchWords } from './zoek.js';
 
 // Open Food Facts: gratis, zonder sleutel. Enkel de barcode of zoekterm wordt verstuurd.
 const FIELDS = 'code,product_name,product_name_nl,product_name_fr,brands,nutriments,serving_quantity,serving_quantity_unit,product_quantity,product_quantity_unit,quantity,categories_tags';
@@ -22,8 +23,28 @@ export async function fetchProduct(code) {
   return data?.product ? productFromOff({ ...data.product, code }) : null;
 }
 
+const SEARCH_FIELDS = `${FIELDS},unique_scans_n,image_front_small_url`;
+async function searchHits(q) {
+  const params = new URLSearchParams({ q, langs: 'nl,fr,en,de', page_size: '50', sort_by: '-unique_scans_n', fields: SEARCH_FIELDS });
+  return (await getJson(`https://search.openfoodfacts.org/search?${params}`))?.hits ?? [];
+}
+const IMAGES = 'https://images.openfoodfacts.org/';
+const cache = new Map();
+/** Zoekt op naam, best passende eerst. Pas bij weinig resultaten zoeken we soepeler. */
 export async function searchProducts(term) {
-  const q = new URLSearchParams({ q: term.replace(/[^\p{L}\p{N}\s%]/gu, ' ').trim(), langs: 'nl,fr,en', page_size: '25' });
-  const data = await getJson(`https://search.openfoodfacts.org/search?${q}`);
-  return (data?.hits ?? []).map(productFromOff).filter((p) => p.name);
+  const key = searchWords(term).join(' ');
+  if (!key) return [];
+  if (!cache.has(key)) {
+    const { strict, relaxed } = buildQueries(term);
+    let hits = await searchHits(strict);
+    if (hits.length < 4) hits = hits.concat(...await Promise.all(relaxed.map(searchHits)));
+    const products = rankHits(hits, term, 25).map((o) => {
+      const p = productFromOff(o);
+      const img = String(o.image_front_small_url ?? '');
+      return { ...p, size: String(o.quantity ?? '').slice(0, 20), thumb: img.startsWith(IMAGES) ? img : null };
+    }).filter((p) => p.name);
+    if (cache.size > 60) cache.clear();
+    cache.set(key, products);
+  }
+  return cache.get(key);
 }

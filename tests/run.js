@@ -2,6 +2,7 @@
 import * as L from '../js/logic.js';
 import { THEMAS, thema, contrast } from '../js/kleur.js';
 import { calcNeeds, profileErrors, cleanProfile } from '../js/behoefte.js';
+import { buildQueries, rankHits, searchWords } from '../js/zoek.js';
 import { decode } from '../js/scanner.js';
 import { drawEan } from './ean.js';
 
@@ -114,6 +115,22 @@ test('behoefte: macro’s tellen op tot de calorieën', () => {
   eq(off, []);
 });
 test('behoefte: foute invoer geweigerd', () => eq([profileErrors(me()), profileErrors(me({ weight: null, sex: '', sports: [{ id: 'kracht', hours: 50 }] })), cleanProfile({ x: 1 })], [[], ['weight', 'sex', 'sports'], null]));
+test('zoeken: woorden zonder leestekens, lidwoorden of zoekcodes', () => {
+  eq([searchWords('Melk van de Boni!'), searchWords('a AND (b* OR "c")~'), searchWords('de')], [['melk', 'boni'], ['a', 'b', 'c'], ['de']]);
+});
+test('zoeken: met en zonder puntjes, half woord, en vertaling', () => {
+  const a = buildQueries('tonissteiner vruchtenk').strict;
+  const b = buildQueries('tönissteiner').strict;
+  eq([a.includes('tönissteiner*'), a.includes('früchtekorb*'), b.includes('tonissteiner*'), a.includes('~')], [true, true, true, false]);
+});
+const hit = (code, product_name, brand, o) => ({ code, product_name, brands: [`xx:${brand}`], ...o });
+test('zoeken: beste match eerst, dubbels en rommel weg', () => {
+  const hits = [hit('1', 'Indian tonic', 'Schweppes', { unique_scans_n: 900 }), hit('2', 'Tonissteiner', 'TÖNISSTEINER', { unique_scans_n: 5 }), hit('3', 'Früchtekorb fit', 'TÖNISSTEINER'), hit('4', 'tonissteiner', 'Tönissteiner')];
+  eq(rankHits(hits, 'tonissteiner vruchtenkorf', 9).map((x) => x.code), ['3', '2']);
+});
+test('zoeken: typfout telt mee, Belgisch product gaat voor', () => {
+  eq([rankHits([hit('1', 'Nutella', 'Ferrero')], 'nutela', 9).length, rankHits([hit('3017620422003', 'Choco', 'x'), hit('5400117585899', 'Choco', 'y')], 'choco', 9)[0].code], [1, '5400117585899']);
+});
 for (const code of ['5400117585899', '3017620422003', '96385074']) {
   test(`scanner leest ${code}`, async () => {
     const cv = drawEan(code);
